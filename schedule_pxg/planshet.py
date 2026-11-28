@@ -315,7 +315,8 @@ def _profile_job(job):
 
 
 def compare_view(p: Project, model_path: str, wells: Sequence[str], thr: float = 0.01, slices: Optional[Dict[str, str]] = None,
-                 excluded: Sequence[str] = (), alts: Optional[Dict[str, float]] = None, criterion=None, share: bool = True) -> dict:
+                 excluded: Sequence[str] = (), alts: Optional[Dict[str, float]] = None, criterion=None, share: bool = True,
+                 fit=None, filters: Optional[Dict[str, Sequence[str]]] = None) -> dict:
     """Сравнение факта ГИС с моделью по всем замерам выбранных скважин (пусто — все скважины базы ГИС)."""
     import datetime as dt
     from . import gwc_compare, results, sources
@@ -325,11 +326,19 @@ def compare_view(p: Project, model_path: str, wells: Sequence[str], thr: float =
         raise ValueError("Не выбрана папка базы ГИС")
     tables = load_tables(st["folder"])
     names = list(wells) or sorted(set(tables["gis_observations"]["well"].map(_key)))
+    filters = {k: set(values) for k, values in (filters or {}).items() if values}
+    groups = {w: p.well_group.get(w, "") for w in names}
+    tags = {"well": lambda w, o: w, "group": lambda w, o: groups[w] or "Без группы",
+            "year": lambda w, o: o["date"][:4], "season": lambda w, o: o["season"] or "Без сезона"}
     facts = []
     for w in names:
         for o in observations(tables, w):
-            if o["date"]:
-                facts.append(fact(tables, w, o["date"], (alts or {}).get(_key(w))))
+            if not o["date"] or any(get(w, o) not in filters[k] for k, get in tags.items() if k in filters):
+                continue
+            f = fact(tables, w, o["date"], (alts or {}).get(_key(w)))
+            if "pack" in filters:
+                f["packs"] = [pack for pack in f["packs"] if (pack["pack"] or "Без пачки") in filters["pack"]]
+            facts.append(f)
     daily = sources.load_daily_total(p)
     notes: List[str] = []
     if not len(daily):
@@ -353,10 +362,9 @@ def compare_view(p: Project, model_path: str, wells: Sequence[str], thr: float =
         step_dates.update((day, step) for day, (_, step) in zip(days, got))
         return dict(zip(days, (rows for rows, _ in got)))
 
-    out = gwc_compare.compare(facts, daily, profiles, thr, slices, excluded, {w: p.well_group.get(w, "") for w in names},
-                              profiles_many, step_dates)
+    out = gwc_compare.compare(facts, daily, profiles, thr, slices, excluded, groups, profiles_many, step_dates, fit)
     out["notes"] = notes
-    if share:
+    if share and fit is None:
         try:                                # «Карты» читают последнее сравнение; нет прав на запись — не помеха расчёту
             from tnav_results import gwc_share
             gwc_share.save(os.path.basename(model_path), thr, out["rows"], not list(wells), criterion)
@@ -383,5 +391,5 @@ def compare_combos(p: Project, combos: Sequence[tuple], wells: Sequence[str], sl
         for k, v in res["skipped"].items():
             skipped[k] = skipped.get(k, 0) + v
         notes += res["notes"]
-        series.append({"key": n, "name": name, "model": os.path.basename(model_path), "criterion": gc.to_dict(crit), "formula": gc.formula(crit)})
+        series.append({"key": n, "name": name, "model": os.path.basename(model_path), "path": model_path, "criterion": gc.to_dict(crit), "formula": gc.formula(crit)})
     return {"rows": rows, "skipped": skipped, "notes": notes, "series": series}

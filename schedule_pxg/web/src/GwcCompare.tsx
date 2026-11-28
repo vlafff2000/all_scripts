@@ -4,23 +4,12 @@ import { ChartView } from '../../../pxg_core/web-ui/chart/ChartView'
 import { mkAxis, mkChart, mkSeries } from '../../../pxg_core/web-ui/chart/chartBuild'
 import CriterionPicker from './CriterionPicker'
 import GwcWellHistory from './GwcWellHistory'
-import { CompareResult, CompareRow, CriterionCfg, ModelEntry, comparePlanshet } from './api'
-import { Tables } from '../../../pxg_core/web-ui/table/Tables'
-import { tableOf } from '../../../pxg_core/web-ui/table/tableBuild'
+import { CompareResult, CompareRow, CompareSeries, CriterionCfg, GwcFilters, GwcFit, ModelEntry, comparePlanshet, fitPlanshet } from './api'
+import GwcSummary from './GwcSummary'
 
 const MAX_COMBOS = 12
 const EMPTY_ROWS: CompareRow[] = []
 const fmt = (x: number | null | undefined, d = 1) => (x === null || x === undefined ? '—' : x.toLocaleString('ru-RU', { maximumFractionDigits: d }))
-
-interface Stat { n: number; mean: number; median: number; std: number; mae: number; rmse: number; min: number; max: number; share: number }
-/** Те же формулы, что на сервере (schedule_pxg/gwc_compare.stats): считаются здесь, чтобы исключение строки сразу меняло итог. */
-function stat(d: number[]): Stat | null {
-  const n = d.length
-  if (!n) return null
-  const mean = d.reduce((a, b) => a + b, 0) / n, s = [...d].sort((a, b) => a - b)
-  return { n, mean, median: n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2, std: n > 1 ? Math.sqrt(d.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1)) : 0,
-    mae: d.reduce((a, b) => a + Math.abs(b), 0) / n, rmse: Math.sqrt(d.reduce((a, b) => a + b * b, 0) / n), min: s[0], max: s[n - 1], share: d.filter(x => Math.abs(x) < 1).length / n }
-}
 
 export default function GwcCompare({ models, criterion, alts }: { models: ModelEntry[]; criterion: CriterionCfg; alts: Record<string, string> }) {
   const [picked, setPicked] = useState<string[]>([])
@@ -29,18 +18,21 @@ export default function GwcCompare({ models, criterion, alts }: { models: ModelE
   const [res, setRes] = useState<CompareResult | null>(null)
   const [slices, setSlices] = useState<Record<string, string>>({})
   const [off, setOff] = useState<string[]>([])           // исключено из статистики вручную
-  const [by, setBy] = useState<'pack' | 'season' | 'group' | 'series'>('pack')
+  const [filters, setFilters] = useState<GwcFilters>({})
+  const [fitSeries, setFitSeries] = useState<number | null>(null)
+  const [range, setRange] = useState({ start: '0', stop: '0.30', step: '0.01' })
+  const [fitted, setFitted] = useState<{ result: GwcFit; series: CompareSeries; scope: CompareResult; filters: GwcFilters; off: string[] } | null>(null)
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
   const modelIds = picked.length ? picked : models.slice(0, 1).map(m => m.id)
   const variantList = variants.length ? variants : [criterion]
   const combos = modelIds.length * variantList.length
 
-  const run = async (sl: Record<string, string>) => {
+  const run = async (sl: Record<string, string>, ids = modelIds, criteria = variantList) => {
     setBusy(true); setMsg('')
     try {
       const thr = criterion.logic === 'sg' ? criterion.value : criterion.fallback
-      setRes(await comparePlanshet({ models: modelIds, variants: variantList, wells: wells.split(/[;,|\s]+/).map(x => x.trim()).filter(Boolean), thr, slices: sl, alts, criterion }))
+      setRes(await comparePlanshet({ models: ids, variants: criteria, wells: wells.split(/[;,|\s]+/).map(x => x.trim()).filter(Boolean), thr, slices: sl, alts, criterion }))
     } catch (e) { setMsg((e as Error).message) } finally { setBusy(false) }
   }
   const setSlice = (r: CompareRow, v: string) => { const sl = { ...slices }; const k = r.well + '|' + r.date; if (v) sl[k] = v; else delete sl[k]; setSlices(sl); run(sl) }
@@ -51,8 +43,34 @@ export default function GwcCompare({ models, criterion, alts }: { models: ModelE
   const rows = res?.rows ?? EMPTY_ROWS
   const excluded = useMemo(() => new Set(off), [off])
   const used = useMemo(() => rows.filter(r => r.delta !== null && !r.excluded && !excluded.has(r.key)), [rows, excluded])
-  const groups = Array.from(new Set(used.map(r => r[by] || ''))).sort()
-  const all = stat(used.map(r => r.delta as number))
+  const base = res?.series.find(s => s.key === fitSeries) ?? res?.series[0]
+  const fit = fitted && fitted.scope === res && fitted.filters === filters && fitted.off === off && fitted.series === base ? fitted.result : null
+  const exclusionsFor = (path: string) => {
+    const keys = new Set(res?.series.filter(s => s.path === path).map(s => String(s.key)))
+    return Array.from(new Set(rows.filter(r => (excluded.has(r.key) || r.excluded) && keys.has(r.key.split('|', 1)[0]))
+      .map(r => r.key.slice(r.key.indexOf('|') + 1))))
+  }
+  const optimize = async () => {
+    if (!res || !base) return
+    setBusy(true); setMsg(''); setFitted(null)
+    try {
+      const n = (value: string) => value.trim() ? Number(value.replace(',', '.')) : NaN
+      const start = n(range.start), stop = n(range.stop), step = n(range.step)
+      if (![start, stop, step].every(Number.isFinite)) throw new Error('Укажите числовые границы и шаг подбора')
+      const modelWells = [...new Set(rows.filter(r => r.key.startsWith(base.key + '|')).map(r => r.well))]
+      const result = await fitPlanshet({
+        model: base.path, criterion: base.criterion, filters, wells: modelWells, alts, slices,
+        excluded: exclusionsFor(base.path), start, stop, step,
+      })
+      setFitted({ result, series: base, scope: res, filters, off })
+    } catch (e) { setMsg((e as Error).message) } finally { setBusy(false) }
+  }
+  const applyFit = () => {
+    if (!fit || !base) return
+    const ids = [base.path], criteria = [fit.criterion], excludedKeys = exclusionsFor(base.path).map(k => '0|' + k)
+    setPicked(ids); setVariants(criteria); setFitSeries(null); setOff(excludedKeys)
+    void run(slices, ids, criteria)
+  }
   const seriesNames = useMemo(() => Array.from(new Set(used.map(r => r.series || ''))), [used])
   const colour = (i: number) => `var(--chart-series-${(i % 6) + 1}, hsl(${(i * 67) % 360} 60% 45%))`
 
@@ -107,18 +125,41 @@ export default function GwcCompare({ models, criterion, alts }: { models: ModelE
       {msg && <p className="note warn">{msg}</p>}
       {res?.notes.map((n, i) => <p key={i} className="note warn">{n}</p>)}
       {res && <>
+        <GwcSummary rows={rows} series={res.series} excluded={excluded} filters={filters} onChange={setFilters} />
+        {base && <section className="card">
+          <h3>Автоподбор критерия ГВК</h3>
+          <p className="muted small">Подбор использует фильтры сводки, выбранные срезы и исключения для этой модели. Каждая скважина имеет одинаковый вес. За отсутствующий контакт берётся ошибка на 1 м больше наибольшего расстояния от фактического ГВК до границ пачки.</p>
+          <div className="row" style={{ flexWrap: 'wrap' }}>
+            <label>Исходный вариант <select value={base.key} disabled={busy} onChange={e => setFitSeries(Number(e.target.value))}>
+              {res.series.map(s => <option value={s.key} key={s.key}>{s.name}</option>)}
+            </select></label>
+            {([['start', 'От'], ['stop', 'До'], ['step', 'Шаг']] as const).map(([key, label]) => <label key={key}>{label}{' '}
+              <input style={{ width: 72 }} inputMode="decimal" value={range[key]} disabled={busy}
+                onChange={e => { setFitted(null); setRange({ ...range, [key]: e.target.value }) }} />
+            </label>)}
+            <button type="button" disabled={busy || !rows.length} onClick={() => void optimize()}>Подобрать критерий</button>
+          </div>
+          {fit && <>
+            <p className="lead">Порог или запас <b>{fmt(fit.baseline.value, 6)} → {fmt(fit.best.value, 6)}</b>.
+              Ошибка подбора <b>{fmt(fit.baseline.score, 2)} → {fmt(fit.best.score, 2)} м</b>.
+              Контакты <b>{fit.baseline.pairs} → {fit.best.pairs} из {fit.total}</b> по {fit.wells} скважинам.
+              {fit.requested > fit.total && <> Без ячеек модели внутри пачки или без её границ: {fit.requested - fit.total}.</>}</p>
+            <div className="row"><button className="primary" type="button" disabled={busy} onClick={applyFit}>Сравнить модель с подобранным критерием</button></div>
+            <details><summary>Проверенные значения ({fit.scores.length})</summary>
+              <div className="scroll" style={{ maxHeight: 340 }}><table className="data-grid dense"><thead><tr>
+                <th>Порог или запас</th><th>Ошибка подбора, м</th><th>MAE по найденным парам, м</th><th>Контактов</th>
+              </tr></thead><tbody>{fit.scores.map(s => <tr key={s.value}>
+                <td>{s.value === fit.best.value ? <b>{fmt(s.value, 6)}</b> : fmt(s.value, 6)}</td><td>{fmt(s.score, 2)}</td><td>{fmt(s.mae, 2)}</td><td>{s.pairs}</td>
+              </tr>)}</tbody></table></div>
+            </details>
+          </>}
+        </section>}
         <GwcWellHistory rows={rows} series={res.series} excluded={excluded} />
         {res.series.length > 0 && <div className="row" style={{ flexWrap: 'wrap', gap: 10 }}>
           {res.series.map((s, i) => <span key={s.key} className="small" title={s.formula}><span style={{ display: 'inline-block', width: 12, height: 12, background: colour(i), marginRight: 4 }} />{s.name}</span>)}
         </div>}
-        <p className="muted small">Пар в статистике: {used.length}; исключено вручную: {rows.filter(r => off.includes(r.key) && r.delta !== null).length};
+        <p className="muted small">Пар на графиках: {used.length}; исключено вручную: {rows.filter(r => off.includes(r.key) && r.delta !== null).length};
           не достигнут: {res.skipped['не достигнут'] || 0}; газа нет: {res.skipped['газа нет'] || 0}; нет модели: {res.skipped['нет модели'] || 0}.</p>
-        <div className="row"><span className="muted small">Статистика по:</span>
-          {([['pack', 'пачкам'], ['season', 'сезонам'], ['group', 'группам'], ['series', 'модели · критерию']] as const).map(([k, l]) => <label key={k}><input type="radio" checked={by === k} onChange={() => setBy(k)} /> {l}</label>)}</div>
-        <Tables scope="sched-gwc-stat" tables={[tableOf('stat', 'Статистика Δ ГВК',
-          [({ pack: 'Пачка', season: 'Сезон', group: 'Группа', series: 'Модель · критерий' })[by], ['n', 'number', 0], ['Среднее, м', 'number', 2], ['Медиана, м', 'number', 2], ['СКО, м', 'number', 2], ['MAE, м', 'number', 2], ['RMSE, м', 'number', 2], ['min, м', 'number', 2], ['max, м', 'number', 2], ['доля |Δ|<1 м, %', 'number', 0]],
-          ([['Все', all] as [string, Stat | null], ...groups.map(g => [g || '—', stat(used.filter(r => (r[by] || '') === g).map(r => r.delta as number))] as [string, Stat | null])])
-            .flatMap(([name, s]) => (s ? [[name, s.n, s.mean, s.median, s.std, s.mae, s.rmse, s.min, s.max, s.share * 100]] : [])))]} />
         {scatter && <ChartView chart={scatter} excludeMode={false} onExclude={() => {}} />}
         {bars && <ChartView chart={bars} excludeMode={false} onExclude={() => {}} />}
         <div style={{ overflowX: 'auto' }}><table className="data-grid dense pick"><thead><tr><th>В статистике</th><th>Модель · критерий</th><th>Скважина</th><th>Группа</th><th>Замер</th><th>Сезон</th><th>Срез модели</th><th>Шаг рестарта</th><th>Пачка</th><th>ГВК факт, м</th><th>ГВК модель, м</th><th>Δ, м</th><th>Статус</th></tr></thead>

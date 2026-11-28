@@ -121,3 +121,50 @@ def test_compare_combos_rows_series_and_share_only_for_one(monkeypatch):
     assert all(not share for _, share in calls)                    # «Карты» видят только одиночное сравнение
     planshet.compare_combos(None, combos[:1], [])
     assert calls[-1][1] is True
+
+
+def test_fit_endpoint_uses_filtered_observations_and_one_profile_read(tmp_path, monkeypatch):
+    from starlette.testclient import TestClient
+    from pxg_core import parallel
+    from schedule_pxg import api, planshet
+    from schedule_pxg.project import Project
+    from tests.test_schedule_planshet import _folder
+
+    p = Project()
+    planshet.set_settings(p, _folder(tmp_path), "")
+    p.well_group = {"101": "ГСП-1"}
+    monkeypatch.setattr(api, "_project", lambda: p)
+    jobs = []
+    cells = [{"top": -900., "bottom": -910., "sg": .8, "thr": 0.},
+             {"top": -910., "bottom": -915., "sg": .2, "thr": 0.},
+             {"top": -915., "bottom": -920., "sg": .05, "thr": 0.}]
+
+    def profile(job):
+        jobs.append(job)
+        return {"101": cells}, "2025-04-01"
+
+    monkeypatch.setattr(planshet, "_profile_job", profile)
+    monkeypatch.setattr(parallel, "map_jobs", lambda worker, params, *args: [worker(job) for job in params])
+    body = {"model": "/model/M.DATA", "criterion": {"logic": "sg", "value": 0},
+            "start": 0, "stop": .9, "step": .1, "slices": {"101|2025-04-10": "2025-04-01"},
+            "filters": {"year": ["2025"], "group": ["ГСП-1"], "season": ["весна"], "pack": ["верхняя"]}}
+    with TestClient(api.build_app()) as client:
+        response = client.post("/api/planshet/fit", json=body)
+        assert response.status_code == 200, response.json()
+        fit = response.json()
+        assert fit["criterion"]["value"] == .1 and fit["best"]["score"] == 0
+        assert fit["baseline"]["pairs"] == 0 and fit["baseline"]["score"] > 0
+        assert fit["scores"][-1]["pairs"] == 0 and fit["scores"][-1]["score"] > 0
+        assert fit["wells"] == fit["total"] == fit["requested"] == 1
+        assert len(jobs) == 1 and jobs[0][1:3] == ("2025-04-01", ["101"])
+
+        excluded = client.post("/api/planshet/fit", json={**body, "excluded": ["101|2025-04-10|верхняя"]})
+        assert excluded.status_code == 400 and "нет пачек" in excluded.json()["error"]
+
+
+def test_fit_gives_each_well_the_same_weight():
+    pairs = [("1", -920., CELLS, -895., -940.)] * 12 + [("2", -910., CELLS, -895., -940.)]
+    fits = gc._fit(pairs, [0., .6, .8], 0.)
+    assert fits["scores"][0]["score"] == fits["scores"][1]["score"] == 5.
+    assert fits["scores"][2]["score"] > 5.
+    assert fits["best"]["value"] == 0.
