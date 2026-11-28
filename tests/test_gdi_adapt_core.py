@@ -538,6 +538,18 @@ class TestStepSelection(unittest.TestCase):
     def tearDown(self):
         tnav_api.bind(mock_tnav.make_tnav({'33': 85.0}))     # не оставлять мок с NaN другим тестам
 
+    def test_graph_binding_accepts_uppercase_names(self):
+        graphs = mock_tnav.make_tnav({'33': 85.0})
+        for name in tnav_api.PERF_GRAPHS:
+            graphs[name.upper()] = graphs.pop(name)
+        tnav_api.bind(graphs)
+        snapshot = tnav_api.extract_snapshot('33', datetime(2025, 1, 1))
+        self.assertTrue((snapshot.cbp > 0).all())
+
+        del graphs['CDFAC']
+        with self.assertRaisesRegex(RuntimeError, 'Недоступны графики по перфорациям: CDFAC'):
+            tnav_api.bind(graphs)
+
     def test_nan_step_skipped_no_dates(self):
         from schedule_pxg.gdi_adapt.errors import WellNotWorkingError
         tnav_api.bind(mock_tnav.make_tnav({'33': 85.0}, nan_steps={'33': ['2']}))
