@@ -135,9 +135,30 @@ def test_pvdg_diagnostic_points_to_the_source_record(tmp_path):
         model_pvt(str(deck))
 
     props.write_text('PVZG\n 25 0.91 0.015 /\n')
-    with pytest.raises(ValueError, match=r'PVZG в .*fluids\.inc:1'):
+    with pytest.raises(ValueError, match=r'PVZG в .*fluids\.inc:1: .*запись температуры'):
         model_pvt(str(deck))
 
     props.write_text("PVDG\nINCLUDE 'missing.inc' /\n")
     with pytest.raises(ValueError, match=r'INCLUDE в .*fluids\.inc:2: не найден файл .*missing\.inc'):
         model_pvt(str(deck))
+
+
+def test_pvzg_uses_temperature_per_region_and_surface_conditions(tmp_path):
+    deck = model(tmp_path)
+    (tmp_path / 'fluids.inc').write_text(
+        'STCOND\n 26.85 1.2 /\n'
+        'PVZG\n 26.85 /\n 25 0.95 0.015\n 200 0.8 0.02 /\n'
+        ' 86.85 /\n 25 1.0 0.018\n 200 0.9 0.03 /\n'
+        'PVTW\n 100 1.01 0.00004 0.8 0 /\n')
+    pvt = model_pvt(str(deck))
+    local = pvt.for_connections([2, 1], 2)
+    np.testing.assert_allclose(local.get_bg([200., 200.]), [1.2 * 1.2 * 0.9 / 200, 1.2 * 0.8 / 200])
+    np.testing.assert_allclose(local.lam([200., 200.]), [1 / 0.03, 1 / 0.02])
+    assert pvt.tables[1].water == (100, 1.01, 0.00004)
+
+
+def test_pvzg_uses_metric_defaults_without_stcond(tmp_path):
+    deck = model(tmp_path)
+    (tmp_path / 'fluids.inc').write_text('PVZG\n15.56 /\n 25 0.95 0.015 200 0.8 0.02 /\n')
+    pvt = model_pvt(str(deck))
+    assert pvt.get_bg(200) == pytest.approx(1.01325 * 0.8 / 200)

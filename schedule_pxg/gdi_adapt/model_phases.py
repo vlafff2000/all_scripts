@@ -27,7 +27,7 @@ def deck_path(anchor: str) -> str:
 
 
 def model_pvt(path: str, warn=print) -> PVT:
-    """Сухой газ METRIC: PVDG, PVTW и DENSITY из PROPS и INCLUDE."""
+    """Сухой газ METRIC: PVDG или PVZG, PVTW и DENSITY из PROPS и INCLUDE."""
     from .case_build import _abs
     from .data_patch import _read
     from tnav_results.perforations import _strip_comment, _values
@@ -39,7 +39,7 @@ def model_pvt(path: str, warn=print) -> PVT:
     stopped = False
     tokens = []
     record_at = None
-    properties = {'PVDG', 'PVTW', 'DENSITY', 'PVTG', 'PVTGWO', 'PVZG'}
+    properties = {'PVDG', 'PVTW', 'DENSITY', 'PVTG', 'PVTGWO', 'PVZG', 'STCOND'}
     sections = {'RUNSPEC', 'GRID', 'EDIT', 'PROPS', 'REGIONS', 'SOLUTION', 'SUMMARY', 'SCHEDULE'}
     include_pattern = re.compile(r"""^(?:'([^']+)'|"([^"]+)"|([^'"]+?))\s*/\s*$""")
 
@@ -120,39 +120,86 @@ def model_pvt(path: str, warn=print) -> PVT:
         raise ValueError(f'{keyword} в {record_at}: нет завершающего / в конце входных данных')
     if field:
         raise ValueError('PVT модели: поддерживается система METRIC. Другие системы требуют пересчёта единиц.')
-    for unsupported in ('PVTG', 'PVTGWO', 'PVZG'):
+    for unsupported in ('PVTG', 'PVTGWO'):
         if unsupported in sources:
             raise ValueError(f'{unsupported} в {sources[unsupported]}: эта форма таблицы газа не поддерживается. '
-                             'Адаптация сухого газа использует PVDG с давлением, Bg и вязкостью.')
-    dry = tables.get('PVDG', [])
-    if not dry:
-        location = sources.get('PVDG', str(Path(path).resolve()))
-        raise ValueError(f'PVDG: в {location} не найдены данные таблицы сухого газа. '
-                         'Проверьте, что выбран нужный .data и его PROPS/INCLUDE содержит PVDG.')
+                             'Адаптация сухого газа использует PVDG или PVZG.')
+
     def number(value):
         if value is None:
-            raise ValueError('PVT модели: отсутствует обязательное значение.')
+            raise ValueError('отсутствует обязательное значение')
         number = float(value.replace('D', 'E').replace('d', 'e'))
         if not isfinite(number):
-            raise ValueError('PVT модели: значения таблицы должны быть конечными.')
+            raise ValueError('значения таблицы должны быть конечными')
         return number
 
+    def kelvin(value):
+        temperature = number(value) + 273.15
+        if temperature <= 0:
+            raise ValueError('температура должна быть выше абсолютного нуля')
+        return temperature
+
+    gas_keyword = 'PVZG' if 'PVZG' in sources else 'PVDG'
+    records = tables.get(gas_keyword, [])
+    if not records:
+        location = sources.get(gas_keyword, str(Path(path).resolve()))
+        raise ValueError(f'{gas_keyword}: в {location} не найдены данные сухого газа. '
+                         'Проверьте, что выбран нужный .data и его PROPS/INCLUDE содержит PVDG или PVZG.')
+    if 'PVZG' in sources and 'PVDG' in sources:
+        raise ValueError(f'Найдены одновременно PVZG ({sources["PVZG"]}) и PVDG ({sources["PVDG"]}). '
+                         'Для адаптации нужна одна форма таблицы газа.')
+
+    if gas_keyword == 'PVZG':
+        if len(records) % 2:
+            raise ValueError(f'PVZG в {sources["PVZG"]}: для каждого региона ожидается запись температуры / '
+                             'и отдельная таблица давления, Z и вязкости /.')
+        # Единицы METRIC. При отсутствии STCOND действуют стандартные условия Eclipse.
+        surface = tables.get('STCOND', [])
+        if len(surface) > 1 or (surface and len(surface[0][0]) > 2):
+            raise ValueError(f'STCOND в {sources["STCOND"]}: ожидается одна запись температуры и давления.')
+        st = surface[0][0] if surface else []
+        values = [value if value is not None else default for value, default in
+                  zip([*st, None, None], ('15.56', '1.01325'))]
+        try:
+            surface_temp, surface_pressure = kelvin(values[0]), number(values[1])
+            if surface_pressure <= 0:
+                raise ValueError('стандартное давление должно быть положительным')
+        except ValueError as e:
+            raise ValueError(f'STCOND в {sources.get("STCOND", path)}: {e}') from e
+        dry = []
+        for i, ((temperature, at), (table, table_at)) in enumerate(zip(records[::2], records[1::2]), 1):
+            if len(temperature) != 1:
+                raise ValueError(f'PVZG, регион {i}, {at}: ожидается одно значение температуры в °C перед /.')
+            try:
+                scale = surface_pressure * kelvin(temperature[0]) / surface_temp
+            except ValueError as e:
+                raise ValueError(f'PVZG, регион {i}, {at}: {e}') from e
+            dry.append((table, table_at, scale))
+        if warn is not None:
+            warn(f'PVZG: стандартные условия для Bg — {surface_pressure:g} бар, {surface_temp - 273.15:g} °C.')
+    else:
+        dry = [(table, at, None) for table, at in records]
     density = [values for values, _ in tables.get('DENSITY', [])]
     water = [values for values, _ in tables.get('PVTW', [])]
     regions = []
-    for i, (table, at) in enumerate(dry):
+    for i, (table, at, scale) in enumerate(dry):
+        location = f'{gas_keyword}, регион {i + 1}, {at}'
         if len(table) < 6 or len(table) % 3:
-            raise ValueError(f'PVDG, регион {i + 1}, {at}: прочитано значений {len(table)}. '
-                             'Ожидаются не менее двух строк по три значения (давление, Bg, вязкость) и / в конце таблицы.')
-        try:
-            gas = [[number(v) for v in table[j:j + 3]] for j in range(0, len(table), 3)]
-        except ValueError as e:
-            raise ValueError(f'PVDG, регион {i + 1}, {at}: {e}') from e
+            middle = 'Z' if scale is not None else 'Bg'
+            raise ValueError(f'{location}: прочитано значений {len(table)}. '
+                             f'Ожидаются не менее двух строк по три значения (давление, {middle}, вязкость) и / в конце таблицы.')
         den = density[i] if len(density) == len(dry) else density[0] if len(density) == 1 else ()
         rho = number(den[2]) if len(den) >= 3 and den[2] is not None else 0.6792
-        if any(row[0] <= 0 for row in gas) or rho <= 0:
-            raise ValueError('PVT: давление PVDG и плотность газа должны быть положительными.')
-        pvt = PVT(*zip(*gas), ro_std=rho, warn=warn if len(dry) == 1 else None)
+        try:
+            gas = [[number(v) for v in table[j:j + 3]] for j in range(0, len(table), 3)]
+            if any(row[0] <= 0 for row in gas) or rho <= 0:
+                raise ValueError('давление и плотность газа должны быть положительными')
+            if scale is not None:
+                # Bg = (Pст/P) × (T/Tст) × Z, стандартный газ принят идеальным.
+                gas = [(p, scale * z / p, mu) for p, z, mu in gas]
+            pvt = PVT(*zip(*gas), ro_std=rho, warn=warn if len(dry) == 1 else None)
+        except ValueError as e:
+            raise ValueError(f'{location}: {e}') from e
         wet = water[i] if len(water) == len(dry) else water[0] if len(water) == 1 else ()
         pvt.water = tuple(number(v) for v in wet[:3]) if len(wet) >= 3 and all(v is not None for v in wet[:3]) else None
         if pvt.water and (pvt.water[0] <= 0 or pvt.water[1] <= 0 or pvt.water[2] < 0):
