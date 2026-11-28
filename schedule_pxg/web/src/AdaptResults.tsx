@@ -96,7 +96,7 @@ export default function AdaptResults({ kit, config }: { kit: string; config: Par
   const [sort, setSort] = useState<{ k: Key; dir: 1 | -1 }>({ k: 'well', dir: 1 })
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
-  const [yMode, setYMode] = useState<'dp2' | 'dp2q'>('dp2')
+  const [yMode, setYMode] = useState<'dp2' | 'dp2q'>('dp2q')
   const [tPer, setTPer] = useState<Period>(PERIOD0)
   const [hMetric, setHMetric] = useState<Metric>('pi')
   const [hPer, setHPer] = useState<Period>(PERIOD0)
@@ -206,6 +206,7 @@ export default function AdaptResults({ kit, config }: { kit: string; config: Par
         </div>
         <div className="row">
           <a href={adaptFileUrl(view.run_dir, 'inc')} download><button>Скачать wpimult_wdfac.inc</button></a>
+          <a href={'/api/adapt/live-xlsx?' + new URLSearchParams({ dir: view.run_dir })} download><button>Выгрузить все результаты и живые графики в Excel</button></a>
           <a href={adaptFileUrl(view.run_dir, 'xlsx')} download><button>Excel-отчёт</button></a>
           <a href={adaptFileUrl(view.run_dir, 'csv')} download><button>results.csv</button></a>
           <a className="btn" href="#/adapt-export" title="Word с таблицей графиков, картинки, отдельные файлы">Экспорт графиков →</a>

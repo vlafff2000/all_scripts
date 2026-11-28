@@ -1540,6 +1540,16 @@ async def adapt_run(request: Request):
         return _err(str(e))
 
 
+async def adapt_live_xlsx(request: Request):
+    from .gdi_adapt.excel_live import workbook
+    try:
+        data = await run_in_threadpool(workbook, _clean(request.query_params.get("dir")))
+    except (ValueError, OSError, KeyError) as e:
+        return _err("Не удалось сформировать Excel: %s" % e)
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": "attachment; filename=adaptation.xlsx"})
+
+
 async def adapt_file(request: Request):
     q = request.query_params
     try:
@@ -1756,6 +1766,7 @@ def build_app() -> Starlette:
         Route("/api/adapt/runs", adapt_runs),
         Route("/api/adapt/run", adapt_run),
         Route("/api/adapt/file", adapt_file),
+        Route("/api/adapt/live-xlsx", adapt_live_xlsx),
         Route("/api/adapt/export/chart", adapt_export_chart, methods=["POST"]),
         Route("/api/adapt/export/zip", adapt_export_zip, methods=["POST"]),
         Route("/api/adapt/export/docx", adapt_export_docx, methods=["POST"]),
