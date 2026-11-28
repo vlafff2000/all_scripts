@@ -61,24 +61,13 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
       }))
   }, [its, well])
 
-  const dep = useMemo(() => {
-    const ref = its[0]?.wells[well]
-    if (!ref) return null
-    const ser = [mkSeries({ name: 'ГДИ', kind: 'points', slot: 3, x: ref.q.map(q => q / 1000), y: ref.dep_gdi.map(v => v ?? NaN) })]
-    its.forEach((it, i) => {
-      const w = it.wells[well]
-      if (w) ser.push(mkSeries({ name: it.k === 0 ? 'модель без мультов' : 'итерация ' + it.k, slot: it.k === 0 ? 5 : i - 1, dashed: it.k === 0, x: w.q.map(q => q / 1000), y: w.dep_model.map(v => v ?? NaN) }))
-    })
-    return mkChart('loop-dep', 'Депрессия по режимам ГДИ, скв. ' + well, mkAxis('Дебит', 'тыс. м³/сут'), mkAxis('Pпл − Pзаб', 'бар', 'value', { from_zero: true }), ser)
-  }, [its, well])
-
   const curve = useMemo(() => {
     const ref = its[0]?.wells[well]
     if (!ref) return null
     const qmax = Math.max(...ref.q) / 1000 * 1.15
     const rates = ref.q.filter(q => Number.isFinite(q) && q > 0).map(q => q / 1000)
-    const xs = [...new Set([...Array.from({ length: 31 }, (_, i) => (qmax * i) / 30), ...rates])].sort((a, b) => a - b)
-    const line = (a: number | null, b: number | null) => (a === null || b === null ? null : xs.map(x => a * x + b * x * x))
+    const xs = [...new Set([...Array.from({ length: 30 }, (_, i) => (qmax * (i + 1)) / 30), ...rates])].sort((a, b) => a - b)
+    const line = (a: number | null, b: number | null) => (a === null || b === null ? null : xs.map(x => a + b * x))
     const ser = []
     const g = line(ref.a_gdi, ref.b_gdi)
     if (g) ser.push(mkSeries({ name: 'ГДИ (A, B)', slot: 3, x: xs, y: g }))
@@ -87,7 +76,7 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
       const y = w && line(w.a_model, w.b_model)
       if (y) ser.push(mkSeries({ name: it.k === 0 ? 'модель без мультов' : 'итерация ' + it.k, slot: it.k === 0 ? 5 : i - 1, dashed: it.k === 0, x: xs, y }))
     })
-    return ser.length ? mkChart('loop-ip', 'Индикаторная кривая ΔP² = A·Q + B·Q², скв. ' + well, mkAxis('Дебит', 'тыс. м³/сут'), mkAxis('ΔP²', 'бар²', 'value', { from_zero: true }), ser.flatMap(line => [line, indicatorMarkers(line, rates)])) : null
+    return ser.length ? mkChart('loop-ip', 'Индикаторная диаграмма ΔP²/Q, скв. ' + well, mkAxis('Дебит', 'тыс. м³/сут'), mkAxis('ΔP²/Q', 'бар²/(тыс. м³/сут)', 'value', { from_zero: true }), ser.flatMap(line => [line, indicatorMarkers(line, rates)])) : null
   }, [its, well])
 
   const errs = useMemo(() => {
@@ -122,7 +111,6 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
         <p className="muted small">Откат записывает wpimult_wdfac_loop.inc выбранной итерации в рабочую папку и обновляет журнал мультов; историю итераций не стирает. Include вставляете в модель вы.</p>
         <Tables scope="adapt-loop-iters" tables={[itTable]} />
         <div className="adapt-charts">
-          {dep && <div><ChartView chart={dep} excludeMode={false} onExclude={() => {}} /></div>}
           {curve && <div><ChartView chart={curve} excludeMode={false} onExclude={() => {}} /></div>}
           {errs && <div><ChartView chart={errs} excludeMode={false} onExclude={() => {}} /></div>}
         </div>
