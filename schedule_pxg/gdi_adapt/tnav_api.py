@@ -22,19 +22,30 @@ _A = {}  # type: Dict[str, object]
 
 
 def bind(g: dict, model_index: int = 0) -> None:
-    missing = [n for n in FUNCS + GRAPHS if n not in g]
-    if missing:
-        have = [n for n in FUNCS + GRAPHS if n in g]
-        hint = ('Вы запустили код не в том окне: здесь есть графики по скважинам, но нет графиков по перфорациям. '
-                'Вставляйте код в «калькулятор графиков» (модуль «Шаблоны графиков») в том же шаблоне, где раньше работал скрипт адаптации.'
-                if any(n.startswith('w') for n in have) else 'Код нужно запускать в python-секции тНавигатора.')
-        names = sorted(k for k in g if not k.startswith('_') and k not in ('os', 'sys', 'json', 'time', 'traceback', 'datetime'))
-        raise RuntimeError('В глобальном пространстве нет объектов тНавигатора: %s. %s\n'
-                           'Какие имена в этом окне есть (пришлите этот список разработчику): %s' % (missing, hint, ', '.join(names[:150])))
+    # В разных версиях калькулятор отдаёт имена графиков в разном регистре.
+    names = {name.lower(): name for name in g if isinstance(name, str)}
+    graph_names = {n: n if n in g else names[n] for n in GRAPHS + ('cwpr', 'copr') if n in names}
+    missing_funcs = [n for n in FUNCS if n not in g]
+    missing_graphs = [n for n in GRAPHS if n not in graph_names]
+    if missing_funcs:
+        raise RuntimeError('Не найдены функции API тНавигатора: %s. Запустите код в Python-секции калькулятора графиков.'
+                           % ', '.join(missing_funcs))
+    if missing_graphs:
+        missing_perf = [n.upper() for n in missing_graphs if n in PERF_GRAPHS]
+        missing_well = [n.upper() for n in missing_graphs if n not in PERF_GRAPHS]
+        details = []
+        if missing_perf:
+            details.append('Недоступны графики по перфорациям: %s.' % ', '.join(missing_perf))
+        if missing_well:
+            details.append('Недоступны графики по скважинам: %s.' % ', '.join(missing_well))
+        details.append('В «Шаблонах графиков» откройте калькулятор шаблона, в котором доступны перечисленные графики. '
+                       'Если такого шаблона нет, запустите тестовый прогон через «Запустить адаптацию» в ГДМ.')
+        raise RuntimeError(' '.join(details))
+    model = g['get_all_models']()[model_index]
     _A.clear()
-    _A.update({n: g[n] for n in FUNCS + GRAPHS})
-    _A.update({n: g[n] for n in ('cwpr', 'copr') if n in g})
-    _A['MODEL'] = g['get_all_models']()[model_index]
+    _A.update({n: g[n] for n in FUNCS})
+    _A.update({n: g[name] for n, name in graph_names.items()})
+    _A['MODEL'] = model
 
 
 def _timestep(date):
