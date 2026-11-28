@@ -74,6 +74,7 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
       <div className="row">
         <button className="primary" onClick={start} disabled={busy || running || missing.length > 0}>Запустить адаптацию</button>
         <button onClick={stop} disabled={!running}>Остановить</button>
+        {id && <a href={'/api/adapt/loop/excel?' + new URLSearchParams({ id })} download><button type="button">Выгрузить все итерации и графики в Excel</button></a>}
         {bs && <span className={bs.status === 'failed' ? 'bad' : 'muted'}>{running ? 'Дата ' + Math.min(doneDates + 1, bs.dates.length) + ' из ' + bs.dates.length : STATUS[bs.status]}{bs.message ? ': ' + bs.message : ''}{bs.stop_reason && bs.status !== 'done' ? ' · ' + bs.stop_reason : ''}</span>}
         {!bs && st && <span className={st.status === 'failed' ? 'bad' : 'muted'}>{STATUS[st.status]}{st.message ? ': ' + st.message : ''}{st.stop_reason ? ' · ' + st.stop_reason : ''}</span>}
       </div>
