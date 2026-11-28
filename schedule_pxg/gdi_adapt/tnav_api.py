@@ -36,6 +36,8 @@ def bind(g: dict, model_index: int = 0) -> None:
         details = []
         if missing_perf:
             details.append('Недоступны графики по перфорациям: %s.' % ', '.join(missing_perf))
+            details.append('Если результаты модели открыты в режиме «Только графики», откройте их с отрисовкой кубов '
+                           'и повторите запуск в калькуляторе.')
         if missing_well:
             details.append('Недоступны графики по скважинам: %s.' % ', '.join(missing_well))
         details.append('В «Шаблонах графиков» откройте калькулятор шаблона, в котором доступны перечисленные графики. '
