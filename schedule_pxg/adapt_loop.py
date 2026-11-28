@@ -14,6 +14,7 @@ import threading
 from datetime import datetime
 from typing import Dict, List, Optional
 
+from .results import is_data_path
 from .gdi_adapt import autoloop, case_build, runs as gdi_runs, tnav_run
 from .gdi_adapt.snapshot import load_snapshots
 from .gdi_adapt.config import Config
@@ -31,6 +32,8 @@ def _find_data(path: str) -> str:
     """Файл модели .data рядом с результатами расчёта: в папке результатов или в трёх папках выше."""
     if not path:
         return ''
+    if is_data_path(path):
+        return path if os.path.isfile(path) else ''
     stem = os.path.splitext(os.path.basename(path.rstrip(chr(92) + '/')))[0].lower()
     d = path if os.path.isdir(path) else os.path.dirname(path)
     for _ in range(4):
@@ -77,7 +80,10 @@ def defaults(p, folder: str) -> dict:
     a = p.adapt or {}
     saved = dict(a.get('tnav') or {})
     res = (p.results or {}).get(a.get('scenario') or '') or next(iter((p.results or {}).values()), '')
-    model = str(saved.get('model') or '') or _find_data(res)
+    selected = (getattr(p, 'models', {}) or {}).get('selected', [])
+    decks = list(dict.fromkeys(path for path in selected if is_data_path(path) and os.path.isfile(path)))
+    catalog_model = decks[0] if len(decks) == 1 else ''
+    model = str(saved.get('model') or '') or catalog_model or _find_data(res)
     exe = str(saved.get('exe') or '') or next(iter(tnav_run.find_exe()), '')
     work = str(saved.get('workdir') or '') or os.path.join(folder, 'adapt_work')
     snaps = ''
@@ -167,8 +173,6 @@ def start(p, folder: str, opts: dict, sel, cfg: Config) -> dict:
     exe = str(opts.get('exe') or auto['exe'] or '').strip().strip('"')
     model = str(opts.get('model') or auto['model'] or '').strip().strip('"')
     work = str(opts.get('workdir') or auto['workdir'] or '').strip().strip('"')
-    if opts.get('snapshots') in (None, ''):
-        opts = dict(opts, snapshots=auto['snapshots'])
     if 'batch' not in opts:
         opts = dict(opts, batch=True)                  # по умолчанию все даты по очереди
     if not exe or not os.path.isfile(exe):
