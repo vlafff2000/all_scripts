@@ -33,71 +33,102 @@ def model_pvt(path: str, warn=print) -> PVT:
     from tnav_results.perforations import _strip_comment, _values
 
     tables = {}
+    sources = {}
+    section = keyword = None
     field = False
+    stopped = False
+    tokens = []
+    record_at = None
+    properties = {'PVDG', 'PVTW', 'DENSITY', 'PVTG', 'PVTGWO', 'PVZG'}
+    sections = {'RUNSPEC', 'GRID', 'EDIT', 'PROPS', 'REGIONS', 'SOLUTION', 'SUMMARY', 'SCHEDULE'}
+    include_pattern = re.compile(r"""^(?:'([^']+)'|"([^"]+)"|([^'"]+?))\s*/\s*$""")
 
-    def read(path, ancestors=(), properties=False):
-        nonlocal field
+    def read(path, ancestors=()):
+        nonlocal field, section, keyword, record_at, stopped
         file = Path(path).resolve()
         if file in ancestors:
             raise ValueError(f'Цикл INCLUDE: {file}')
-        keyword = None
-        skip_include = False
-        tokens = []
+        include_at = None
+        include_text = ''
+        skip_title = False
         text, _ = _read(str(file))
-        for raw in text.splitlines():
+        for line_no, raw in enumerate(text.splitlines(), 1):
+            if stopped:
+                return
             line = _strip_comment(raw).strip()
             if not line:
                 continue
-            head, *tail = line.split(maxsplit=1)
-            rest = tail[0] if tail else ''
-            key = head.upper()
-            if key.isalpha() and keyword != 'INCLUDE':
-                if tokens:
-                    raise ValueError(f'{keyword}: запись без завершающего / в {file}')
-                keyword = None
-            if keyword is None:
-                if key in ('SOLUTION', 'SUMMARY', 'SCHEDULE'):
-                    return
-                if key == 'FIELD' or key == 'LAB':
-                    field = True
-                if key == 'PROPS':
-                    properties, skip_include = True, False
-                if key in ('GRID', 'EDIT', 'REGIONS'):
-                    properties, skip_include = False, True
-                if key not in ('INCLUDE', 'PVDG', 'PVTW', 'DENSITY', 'PVTG'):
-                    continue
-                if ancestors and not properties and key != 'INCLUDE':
-                    continue
-                keyword, line = key, rest.strip()
-            if keyword == 'INCLUDE':
-                match = re.match(r"""^(?:'([^']+)'|"([^"]+)"|([^\s/]+))\s*/""", line)
+            at = f'{file}:{line_no}'
+            if skip_title:
+                skip_title = False
+                continue
+            parts = line.split(maxsplit=1)
+            key = parts[0].upper()
+            rest = parts[1] if len(parts) == 2 else ''
+            if include_at is not None or key == 'INCLUDE':
+                if include_at is None:
+                    include_at, include_text = at, ''
+                else:
+                    rest = line
+                include_text = (include_text + ' ' + rest).strip()
+                match = include_pattern.fullmatch(include_text)
                 if not match:
                     continue
-                name = next(v for v in match.groups() if v is not None)
+                name = next(v.strip() for v in match.groups() if v is not None)
                 child = _abs(name, str(file.parent))
-                # Сетку и карты свойств до PROPS для чтения PVT не загружаем.
-                if not skip_include and (properties or Path(child).is_file()):
-                    read(child, (*ancestors, file), properties)
+                if section not in ('GRID', 'EDIT', 'REGIONS') or keyword in properties:
+                    try:
+                        read(child, (*ancestors, file))
+                    except FileNotFoundError as e:
+                        # До PROPS могут быть ссылки на сетку, не нужные чтению PVT.
+                        if section == 'PROPS' or keyword in properties:
+                            raise ValueError(f'INCLUDE в {include_at}: не найден файл {child}') from e
+                include_at = None
+                continue
+            if re.fullmatch(r'[A-Z][A-Z_0-9-]*', key):
+                if tokens:
+                    raise ValueError(f'{keyword} в {record_at}: нет завершающего / перед {at}')
                 keyword = None
+                if key in sections:
+                    section = key
+                    if key in ('SOLUTION', 'SUMMARY', 'SCHEDULE'):
+                        stopped = True
+                        return
+                elif key in ('FIELD', 'LAB', 'PVT-M') and section in (None, 'RUNSPEC'):
+                    field = True
+                elif key == 'TITLE':
+                    skip_title = not rest
+                elif key in properties:
+                    keyword, line = key, rest
+                    sources.setdefault(key, at)
+            if keyword is None:
                 continue
             for token in re.findall(r'/|[^\s/]+', line):
                 if token == '/':
                     if tokens:
-                        tables.setdefault(keyword, []).append(_values(tokens))
-                        tokens = []
+                        tables.setdefault(keyword, []).append((_values(tokens), record_at))
+                        tokens.clear()
                 else:
+                    if not tokens:
+                        record_at = at
                     tokens.append(token)
-        if tokens or keyword == 'INCLUDE':
-            raise ValueError(f'{keyword}: запись без завершающего / в {file}')
+        if include_at is not None:
+            raise ValueError(f'INCLUDE в {include_at}: ожидался путь и завершающий /')
 
     read(path)
+    if tokens:
+        raise ValueError(f'{keyword} в {record_at}: нет завершающего / в конце входных данных')
     if field:
-        raise ValueError('PVT модели: поддерживается система METRIC. FIELD и LAB требуют пересчёта единиц.')
-    if 'PVTG' in tables:
-        raise ValueError('PVTG с испарённой нефтью требует модели влажного газа. Однофазная адаптация по PVDG неприменима.')
+        raise ValueError('PVT модели: поддерживается система METRIC. Другие системы требуют пересчёта единиц.')
+    for unsupported in ('PVTG', 'PVTGWO', 'PVZG'):
+        if unsupported in sources:
+            raise ValueError(f'{unsupported} в {sources[unsupported]}: эта форма таблицы газа не поддерживается. '
+                             'Адаптация сухого газа использует PVDG с давлением, Bg и вязкостью.')
     dry = tables.get('PVDG', [])
-    if not dry or any(len(table) % 3 for table in dry):
-        raise ValueError('PVDG: нужна таблица сухого газа со столбцами давление, Bg и вязкость для каждого региона.')
+    if not dry:
+        location = sources.get('PVDG', str(Path(path).resolve()))
+        raise ValueError(f'PVDG: в {location} не найдены данные таблицы сухого газа. '
+                         'Проверьте, что выбран нужный .data и его PROPS/INCLUDE содержит PVDG.')
     def number(value):
         if value is None:
             raise ValueError('PVT модели: отсутствует обязательное значение.')
@@ -106,11 +137,17 @@ def model_pvt(path: str, warn=print) -> PVT:
             raise ValueError('PVT модели: значения таблицы должны быть конечными.')
         return number
 
-    density = tables.get('DENSITY', [])
-    water = tables.get('PVTW', [])
+    density = [values for values, _ in tables.get('DENSITY', [])]
+    water = [values for values, _ in tables.get('PVTW', [])]
     regions = []
-    for i, table in enumerate(dry):
-        gas = [[number(v) for v in table[j:j + 3]] for j in range(0, len(table), 3)]
+    for i, (table, at) in enumerate(dry):
+        if len(table) < 6 or len(table) % 3:
+            raise ValueError(f'PVDG, регион {i + 1}, {at}: прочитано значений {len(table)}. '
+                             'Ожидаются не менее двух строк по три значения (давление, Bg, вязкость) и / в конце таблицы.')
+        try:
+            gas = [[number(v) for v in table[j:j + 3]] for j in range(0, len(table), 3)]
+        except ValueError as e:
+            raise ValueError(f'PVDG, регион {i + 1}, {at}: {e}') from e
         den = density[i] if len(density) == len(dry) else density[0] if len(density) == 1 else ()
         rho = number(den[2]) if len(den) >= 3 and den[2] is not None else 0.6792
         if any(row[0] <= 0 for row in gas) or rho <= 0:

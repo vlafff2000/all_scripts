@@ -112,3 +112,32 @@ def test_adaptation_rejects_tenfold_rate_change_at_same_depression(tmp_path):
               np.array([100000., 1000000., 1500000.]), np.nan, np.nan)
     with pytest.raises(PhaseMismatch, match='100000 и 1000000'):
         adapt_well(gdi, synthetic_snapshot(), pvt, make_cfg(strategy='dp'))
+
+
+def test_pvdg_values_can_span_nested_includes(tmp_path):
+    (tmp_path / 'pvt').mkdir()
+    deck = tmp_path / 'M.DATA'
+    deck.write_text("RUNSPEC\nMETRIC\nPROPS\nINCLUDE 'pvt/fluids.inc' /\nSCHEDULE\n")
+    (tmp_path / 'pvt' / 'fluids.inc').write_text(
+        "PVDG\n25 0.04 0.015\nINCLUDE\n rows.inc\n /\n200 0.008 0.03 /\n")
+    (tmp_path / 'pvt' / 'rows.inc').write_text(
+        "200 0.005 0.02 /\n25 0.06 0.017\n")
+    pvt = model_pvt(str(deck))
+    assert len(pvt.tables) == 2
+    np.testing.assert_allclose(pvt.for_connections([1, 2], 2).get_bg([200, 200]), [0.005, 0.008])
+
+
+def test_pvdg_diagnostic_points_to_the_source_record(tmp_path):
+    deck = model(tmp_path)
+    props = tmp_path / 'fluids.inc'
+    props.write_text('PVDG\n 25 0.04 0.015 200 0.005 /\n')
+    with pytest.raises(ValueError, match=r'регион 1, .*fluids\.inc:2: прочитано значений 5'):
+        model_pvt(str(deck))
+
+    props.write_text('PVZG\n 25 0.91 0.015 /\n')
+    with pytest.raises(ValueError, match=r'PVZG в .*fluids\.inc:1'):
+        model_pvt(str(deck))
+
+    props.write_text("PVDG\nINCLUDE 'missing.inc' /\n")
+    with pytest.raises(ValueError, match=r'INCLUDE в .*fluids\.inc:2: не найден файл .*missing\.inc'):
+        model_pvt(str(deck))
