@@ -1261,10 +1261,10 @@ async def results_compare_volume(request: Request):
             dates.append(dt.datetime.fromisoformat(str(d)[:10]))
         except ValueError:
             return _err("Дата должна быть в формате ГГГГ-ММ-ДД: %s" % d)
-    crit = results.criterion_from(b.get("criterion"))
     sg = b.get("sg")
 
     def run():
+        crit = results.criterion_from(b.get("criterion"))
         series, notes = {}, []
         for m in models:
             name = _clean(m.get("name")) or os.path.basename(_clean(m["path"]).rstrip("\\/"))

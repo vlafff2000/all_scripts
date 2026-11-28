@@ -144,7 +144,11 @@ def criterion_from(raw, default=None):
         d = json.loads(raw) if isinstance(raw, str) else raw
     except ValueError:
         raise ValueError("Критерий газа: неверный формат")
-    return from_dict(d, default)
+    if d is not None and not isinstance(d, dict):
+        raise ValueError("Критерий газа: ожидается объект настроек")
+    if not d:
+        return default
+    return from_dict(d) if default is None else from_dict(d, default)
 
 
 def criterion_presets() -> List[dict]:
