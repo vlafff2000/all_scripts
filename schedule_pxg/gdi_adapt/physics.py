@@ -82,9 +82,8 @@ class Inflow:
         self.snap, self.pvt, self.inflow = snap, pvt, inflow
         self.num, self.denum = pi_parts(snap)
         self.corr = corr_multiplier(snap, pvt, inflow)
-        pmin = float(snap.cbp.min())
-        # давление в скважине не ниже 10% пластового и не ниже нижней границы таблицы PVT
-        self.dp_max = pmin - max(0.1 * pmin, getattr(pvt, 'p_min', 0.0) * 1.01)
+        # Нижняя граница давления проверяется по таблице каждой перфорации.
+        self.dp_max = float(np.min(snap.cbp - np.maximum(0.1 * snap.cbp, getattr(pvt, 'p_min', 0.0) * 1.01)))
 
     def rate(self, dp, mult: float = 1.0, d_well=None) -> np.ndarray:
         """Суммарный дебит при депрессии dp (скаляр или массив). d_well=None - D-фактор перфораций из модели."""

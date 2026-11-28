@@ -28,15 +28,41 @@ COMPDAT
     return deck
 
 
-def test_pvt_reads_include_and_rejects_ambiguous_regions(tmp_path):
+def test_pvt_reads_include_and_maps_regions_to_connections(tmp_path):
     deck = model(tmp_path)
     pvt = model_pvt(str(deck))
     assert pvt.get_bg(200) == pytest.approx(0.005)
     assert pvt.water == (100, 1.01, 0.00004)
     inc = tmp_path / 'fluids.inc'
     inc.write_text('PVDG\n 25 0.04 0.015 200 0.005 0.02 /\n 25 0.05 0.02 200 0.01 0.03 /\n')
-    with pytest.raises(ValueError, match='PVTNUM'):
-        model_pvt(str(deck))
+    run = tmp_path / 'RESULTS' / 'M'
+    run.mkdir(parents=True)
+    (run / 'result.EGRID').write_bytes(_blk('GRIDHEAD', 'INTE', [1, 1, 1, 2]) + _blk('ACTNUM', 'INTE', [1, 1]))
+    (run / 'result.INIT').write_bytes(_blk('PVTNUM', 'INTE', [1, 2]))
+    pvt = model_pvt(str(deck))
+    from schedule_pxg.gdi_adapt.gdi import GDI
+    from schedule_pxg.gdi_adapt.runner import _job_pvt, _solve
+    from test_gdi_adapt_core import make_cfg, synthetic_snapshot
+
+    snap = synthetic_snapshot(n=2)
+    snap.connections = ['1 1 2', '1 1 1']
+    ModelCells(str(deck)).attach(snap, SimpleNamespace(wname='W', date=datetime(2025, 1, 1)),
+                                SimpleNamespace(max_step_shift_days=7))
+    assert snap.pvt_regions == [2, 1]
+    local = pvt.for_connections(snap.pvt_regions, 2)
+    np.testing.assert_allclose(local.get_bg([[200, 200], [25, 25]]), [[0.01, 0.005], [0.05, 0.04]])
+    np.testing.assert_allclose(local.lam([200, 200]), [1 / 0.03, 1 / 0.02])
+    np.testing.assert_allclose(local.lam_pseudo([200, 200], [200, 200]), [1 / 0.03, 1 / 0.02])
+    with pytest.raises(PhaseMismatch, match='PVTNUM'):
+        pvt.for_connections(None, 2)
+    with pytest.raises(PhaseMismatch, match='номер'):
+        pvt.for_connections([2, 3], 2)
+
+    gdi = GDI('W', datetime(2025, 1, 1), np.array([85., 85.]), np.array([84., 83.]),
+              np.array([50000., 80000.]), 1., 1.)
+    outcome, adapted, _ = _solve((gdi, snap, _job_pvt(pvt), make_cfg(strategy='dp'), False))
+    assert outcome == 'ok', adapted
+    assert any('PVTNUM соединений: 1, 2' in note for note in adapted.notes)
 
 
 def test_cube_takes_nearest_written_step_and_checks_flooded_cells(tmp_path):

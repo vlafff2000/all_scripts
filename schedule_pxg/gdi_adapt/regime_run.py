@@ -210,11 +210,12 @@ def snapshot_from_rsm(series: dict, well: str, t: float, t_name: str = '') -> We
     def get(v, c):
         return val((v, well, c))
     wbhp = val(('WBHP', well))
-    rows, used, phase_rates = [], [], []
+    rows, used, phase_rates, phase_connections = [], [], [], []
     for c in conns:
         cgpr, cdrd, cekh, ctfac, cdfac = get('CGPR', c), get('CDRD', c), get('CEKH', c), get('CTFAC', c), get('CDFAC', c)
         cbp = get('CPR', c) if ('CPR', well, c) in series else cdrd + wbhp
         if ctfac > 0:
+            phase_connections.append(c)
             phase_rates.append((cbp, cgpr, *(get(v, c) if (v, well, c) in series else np.nan for v in ('CWPR', 'COPR'))))
         if cgpr > 0 and cekh > 0 and ctfac > 0:
             used.append(c)
@@ -230,6 +231,7 @@ def snapshot_from_rsm(series: dict, well: str, t: float, t_name: str = '') -> We
                         wbp=val(('WBP', well)), wgpr=val(('WGPR', well)), wbhp=wbhp)
 
     snap.connections = used
+    snap.phase_connections = phase_connections
     snap.phase_rates = np.asarray(phase_rates)
     for vector in ('CWPR', 'COPR'):
         setattr(snap, vector.lower(), np.array([get(vector, c) if (vector, well, c) in series else np.nan for c in used]))

@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 from .errors import PhaseMismatch
-from .pvt import PVT
+from .pvt import PVT, RegionalPVT
 
 
 def deck_path(anchor: str) -> str:
@@ -96,8 +96,8 @@ def model_pvt(path: str, warn=print) -> PVT:
     if 'PVTG' in tables:
         raise ValueError('PVTG с испарённой нефтью требует модели влажного газа. Однофазная адаптация по PVDG неприменима.')
     dry = tables.get('PVDG', [])
-    if len(dry) != 1 or len(dry[0]) % 3:
-        raise ValueError('Для однофазной адаптации нужна одна таблица PVDG (давление, Bg, вязкость). Несколько регионов требуют привязки PVTNUM.')
+    if not dry or any(len(table) % 3 for table in dry):
+        raise ValueError('PVDG: нужна таблица сухого газа со столбцами давление, Bg и вязкость для каждого региона.')
     def number(value):
         if value is None:
             raise ValueError('PVT модели: отсутствует обязательное значение.')
@@ -106,18 +106,24 @@ def model_pvt(path: str, warn=print) -> PVT:
             raise ValueError('PVT модели: значения таблицы должны быть конечными.')
         return number
 
-    gas = [[number(v) for v in dry[0][i:i + 3]] for i in range(0, len(dry[0]), 3)]
     density = tables.get('DENSITY', [])
-    rho = number(density[0][2]) if len(density) == 1 and len(density[0]) >= 3 and density[0][2] is not None else 0.6792
-    if any(row[0] <= 0 for row in gas) or rho <= 0:
-        raise ValueError('PVT: давление PVDG и плотность газа должны быть положительными.')
-    pvt = PVT(*zip(*gas), ro_std=rho, warn=warn)
     water = tables.get('PVTW', [])
-    pvt.water = tuple(number(v) for v in water[0][:3]) if len(water) == 1 and len(water[0]) >= 3 and all(v is not None for v in water[0][:3]) else None
-    if pvt.water and (pvt.water[0] <= 0 or pvt.water[1] <= 0 or pvt.water[2] < 0):
-        raise ValueError('PVTW: некорректные опорное давление, Bw или сжимаемость.')
-    pvt.source = str(Path(path))
-    return pvt
+    regions = []
+    for i, table in enumerate(dry):
+        gas = [[number(v) for v in table[j:j + 3]] for j in range(0, len(table), 3)]
+        den = density[i] if len(density) == len(dry) else density[0] if len(density) == 1 else ()
+        rho = number(den[2]) if len(den) >= 3 and den[2] is not None else 0.6792
+        if any(row[0] <= 0 for row in gas) or rho <= 0:
+            raise ValueError('PVT: давление PVDG и плотность газа должны быть положительными.')
+        pvt = PVT(*zip(*gas), ro_std=rho, warn=warn if len(dry) == 1 else None)
+        wet = water[i] if len(water) == len(dry) else water[0] if len(water) == 1 else ()
+        pvt.water = tuple(number(v) for v in wet[:3]) if len(wet) >= 3 and all(v is not None for v in wet[:3]) else None
+        if pvt.water and (pvt.water[0] <= 0 or pvt.water[1] <= 0 or pvt.water[2] < 0):
+            raise ValueError('PVTW: некорректные опорное давление, Bw или сжимаемость.')
+        regions.append(pvt)
+    result = regions[0] if len(regions) == 1 else RegionalPVT(regions, warn)
+    result.source = str(Path(path))
+    return result
 
 
 def summary_rates(spec_path, summary_path, grid, dates):
@@ -173,9 +179,9 @@ class ModelCells:
         files = [p for folder in (deck.parent, deck.parent / 'RESULTS') if folder.is_dir()
                  for p in folder.iterdir() if p.is_file() and p.stem.casefold() == deck.stem.casefold()]
         files = {p.suffix.upper(): p for p in files}
-        if results_path:
-            from schedule_pxg.results import find_files
-            selected = {'.' + key: Path(value) for key, value in find_files(results_path).items()}
+        from schedule_pxg.results import find_files
+        if results_path or deck.is_file():
+            selected = {'.' + key: Path(value) for key, value in find_files(results_path or str(deck)).items()}
             if selected:
                 anchor = next(iter(selected.values()))
                 rsm = next((p for p in anchor.parent.iterdir()
@@ -188,21 +194,23 @@ class ModelCells:
         if '.RSM' in files:
             from .rsm import parse_rsm
             self._rates = parse_rsm(str(files['.RSM']), ('CGPR', 'CWPR', 'COPR'))
-        if '.EGRID' not in files or '.UNRST' not in files:
-            return
-        self.restart = files['.UNRST']
-        self.steps = [s for s in iter_restart_steps(str(self.restart)) if s.date and (s.find('SGAS') or s.find('SWAT'))]
-        if self.steps:
+        if '.EGRID' in files:
             self.grid = CellModel(read_egrid(str(files['.EGRID'])))
             self.perforations = read_perforations(str(deck))
-            if {'.SMSPEC', '.UNSMRY'} <= files.keys() and not self.grid.grid.lgr and not self.grid.coarse:
-                self._summary = summary_rates(files['.SMSPEC'], files['.UNSMRY'], self.grid.grid, [step.date for step in self.steps])
             if '.INIT' in files and not self.grid.grid.lgr and not self.grid.coarse:
                 for name, values in read_init(str(files['.INIT']), ('PVTNUM', 'SGCR', 'SWCR', 'PORV')).items():
                     parts = self.grid.to_units(values, name)
                     if len(parts) == 1:
                         self._static[name] = parts[0]
+        if self.grid is not None and '.UNRST' in files:
+            self.restart = files['.UNRST']
+            self.steps = [s for s in iter_restart_steps(str(self.restart)) if s.date and (s.find('SGAS') or s.find('SWAT'))]
+            if self.steps and {'.SMSPEC', '.UNSMRY'} <= files.keys() and not self.grid.grid.lgr and not self.grid.coarse:
+                self._summary = summary_rates(files['.SMSPEC'], files['.UNSMRY'], self.grid.grid, [step.date for step in self.steps])
         self._cubes = None
+        pvtnum = self._static.get('PVTNUM')
+        regions = set(pvtnum) if pvtnum is not None else set()
+        self._uniform_region = next(iter(regions)) if len(regions) == 1 else None
 
     def read(self, well, date, max_days):
         from tnav_results.files import read_restart_keyword
@@ -257,9 +265,55 @@ class ModelCells:
             note += ' CGPR/CWPR на дату куба доступны не для всех ячеек.'
         return rows, note
 
+    def _regions(self, connections):
+        values = self._static.get('PVTNUM')
+        if values is None or not connections:
+            return None
+        regions = []
+        for connection in connections:
+            try:
+                xyz = tuple(int(v) - 1 for v in connection.split())
+                if len(xyz) != 3 or min(xyz) < 0:
+                    return None
+                unit = self.grid.unit_at(xyz)
+            except (IndexError, ValueError):
+                return None
+            if unit < 0:
+                return None
+            regions.append(values[unit])
+        return regions
+
     def attach(self, snap, gdi, cfg):
         rows, note = self.read(gdi.wname, gdi.date, cfg.max_step_shift_days)
         snap.model_cells, snap.phase_notes = rows, [note]
+        snap.pvt_regions = self._regions(getattr(snap, 'connections', ()))
+        snap.phase_pvt_regions = self._regions(getattr(snap, 'phase_connections', ()))
+        # Снимки калькулятора могут не содержать IJK. Без координат допустим
+        # только один регион для всех соединений на дату снимка.
+        values = self._static.get('PVTNUM')
+        if not getattr(snap, 'connections', ()) and values is not None and len(values):
+            regions = ({self._uniform_region} if self._uniform_region is not None else
+                       self._well_regions(gdi.wname, getattr(snap, 't_date', ''), len(snap.cbp)))
+            if len(regions) == 1:
+                snap.pvt_regions = [next(iter(regions))] * len(snap.cbp)
+
+    def _well_regions(self, well, date, count):
+        from tnav_results.perforations import perforations_at
+
+        if not date or any('не открыт' in note or 'зациклен' in note for note in self.perforations.notes):
+            return set()
+        try:
+            when = datetime.strptime(date, '%d.%m.%Y')
+        except ValueError:
+            return set()
+        connections = []
+        for perf in perforations_at(self.perforations, when, wells=[well]):
+            if None in (perf.i, perf.j, perf.k1, perf.k2) or perf.status != 'OPEN':
+                return set()
+            connections.extend(f'{perf.i} {perf.j} {k}' for k in range(perf.k1, perf.k2 + 1))
+        if len(connections) != count:
+            return set()
+        return set(self._regions(connections) or ())
 
 
 def check_cells(cells, note):
@@ -288,15 +342,18 @@ def assess_snapshot(snap, pvt) -> list[str]:
     water = getattr(snap, 'cwpr', None)
     oil = getattr(snap, 'copr', None)
     pressure = snap.cbp
+    regions = getattr(snap, 'pvt_regions', None)
     phase_rates = getattr(snap, 'phase_rates', None)
     if phase_rates is not None and len(phase_rates):
         pressure, gas, water, oil = phase_rates.T
+        regions = getattr(snap, 'phase_pvt_regions', None)
         notes.append(f'Фазовые дебиты рабочего шага RSM: {snap.t_name}.')
     if cells and all({'CGPR', 'CWPR', 'PRESSURE'} <= row.keys() for row in cells):
         gas = np.asarray([row['CGPR'] for row in cells])
         water = np.asarray([row['CWPR'] for row in cells])
         pressure = np.asarray([row['PRESSURE'] for row in cells])
         oil = [row.get('COPR', np.nan) for row in cells]
+        regions = [row.get('PVTNUM', np.nan) for row in cells]
         notes.append('Доля воды рассчитана по фазовым дебитам сводки на дату куба.')
     if oil is not None and np.any(np.asarray(oil) > 0):
         raise PhaseMismatch('В модели есть приток нефти по соединениям. Требуется многофазная модель притока.')
@@ -304,13 +361,25 @@ def assess_snapshot(snap, pvt) -> list[str]:
         notes.append('CWPR или давление по соединениям недоступны полностью. Доля воды не проверена.')
     elif np.any(np.asarray(water) > 0):
         notes.append(f'Модельный дебит воды по соединениям {np.maximum(water, 0).sum():.3g} м³/сут.')
+        pressure = np.asarray(pressure)
         water_pvt = getattr(pvt, 'water', None)
-        if water_pvt:
+        bw_at = None
+        gas_pvt = pvt
+        if isinstance(pvt, RegionalPVT):
+            try:
+                gas_pvt = pvt.for_connections(regions, len(pressure))
+            except PhaseMismatch:
+                notes.append('PVTNUM фазовых дебитов не определён полностью. Доля воды не проверена.')
+                return notes
+            if gas_pvt.has_water:
+                bw_at = gas_pvt.get_bw(pressure)
+        elif water_pvt:
             p_ref, bw, comp = water_pvt
-            x = comp * (np.asarray(pressure) - p_ref)
+            x = comp * (pressure - p_ref)
             bw_at = bw / (1 + x + x * x / 2)
+        if bw_at is not None:
             water_volume = np.sum(np.maximum(water, 0) * bw_at)
-            gas_volume = np.sum(np.maximum(gas, 0) * pvt.get_bg(pressure))
+            gas_volume = np.sum(np.maximum(gas, 0) * gas_pvt.get_bg(pressure))
             share = water_volume / (water_volume + gas_volume)
             if share >= 0.5:
                 raise PhaseMismatch(f'Вода даёт {share:.0%} объёма притока при пластовых условиях. Однофазная газовая адаптация пропущена.')

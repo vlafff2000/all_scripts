@@ -114,3 +114,70 @@ class PVT:
         if missing:
             raise ValueError(f'В {fpath} нет колонок {missing}; есть {list(d.columns)} (разделитель ";")')
         return cls(d['p'].values, d['bg'].values, d['mu'].values, **kw)
+
+
+class RegionalPVT:
+    """Таблицы модели в порядке PVTNUM, с выбором таблицы по каждому соединению."""
+
+    def __init__(self, tables, warn=print):
+        self.tables = tables
+        self._warn = warn
+        self._warned = False
+
+    def for_connections(self, regions, count):
+        from copy import copy
+        from .errors import PhaseMismatch
+
+        if regions is None or len(regions) != count or not count:
+            raise PhaseMismatch('Для нескольких таблиц PVDG нужен PVTNUM из INIT для каждого соединения. '
+                                'Проверьте EGRID/INIT выбранной модели. Для снимков без координат IJK '
+                                'используйте тестовый прогон модели в ГДМ.')
+        ids = np.asarray(regions, dtype=float)
+        if not np.all(np.isfinite(ids) & (ids == np.floor(ids)) & (ids >= 1) & (ids <= len(self.tables))):
+            raise PhaseMismatch('PVTNUM соединений содержит номер без соответствующей таблицы PVDG.')
+        groups = []
+        for region in sorted(set(ids)):
+            table = copy(self.tables[int(region) - 1])
+            table._warn = self._warning
+            groups.append((ids == region, table))
+        return ConnectionPVT(groups)
+
+    def _warning(self, message):
+        if not self._warned and self._warn is not None:
+            self._warn(message)
+            self._warned = True
+
+
+class ConnectionPVT:
+    """Свойства по оси соединений. Остальные оси соответствуют режимам ГДИ."""
+
+    def __init__(self, groups):
+        self.groups = groups
+        self.p_min = np.empty(groups[0][0].shape, dtype=float)
+        for mask, table in groups:
+            self.p_min[mask] = table.p_min
+        self.has_water = all(table.water is not None for _, table in groups)
+
+    def _apply(self, method, *pressure):
+        args = np.broadcast_arrays(*pressure)
+        result = np.empty(args[0].shape)
+        for mask, table in self.groups:
+            result[..., mask] = getattr(table, method)(*(p[..., mask] for p in args))
+        return result
+
+    def get_bg(self, p):
+        return self._apply('get_bg', p)
+
+    def lam(self, p):
+        return self._apply('lam', p)
+
+    def lam_pseudo(self, pl, pc):
+        return self._apply('lam_pseudo', pl, pc)
+
+    def get_bw(self, pressure):
+        result = np.empty_like(pressure, dtype=float)
+        for mask, table in self.groups:
+            p_ref, bw, comp = table.water
+            x = comp * (pressure[mask] - p_ref)
+            result[mask] = bw / (1 + x + x * x / 2)
+        return result
