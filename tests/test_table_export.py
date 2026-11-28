@@ -38,3 +38,18 @@ def test_csv_russian_excel():
 
 def test_bad_request():
     assert _client().post("/api/table/export", json={"format": "xlsx"}).status_code == 400
+
+
+def test_xlsx_keeps_summary_colors_and_legend():
+    from openpyxl import load_workbook
+
+    table = {**TABLE, "note": "Цвет показывает отклонение.", "styles": [
+        {"rows": [0], "columns": ["q"], "fill": "DCF2E5", "font": "154832", "border": ""}
+    ]}
+    r = _client().post("/api/table/export", json={"table": table, "format": "xlsx"})
+    wb = load_workbook(io.BytesIO(r.content))
+    ws = wb.active
+    assert ws["B2"].fill.fgColor.rgb == "FFDCF2E5" and ws["B2"].font.color.rgb == "FF154832"
+    assert ws["A2"].fill.patternType is None
+    assert ws.freeze_panes == "B2" and ws.auto_filter.ref == "A1:C3"
+    assert wb["Обозначения"]["A1"].value == table["note"]

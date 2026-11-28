@@ -843,6 +843,30 @@ async def planshet_compare(request: Request):
         return _err("Не удалось сравнить ГВК: %s" % e)
 
 
+async def planshet_fit(request: Request):
+    """Подбор порога ГВК для одной модели по выбранным замерам."""
+    from tnav_results import gwc_criterion as gc
+    from .gwc_compare import fit_values
+
+    b = await request.json()
+    model = _clean(b.get("model"))
+    if not model:
+        return _err("Выберите модель для подбора критерия")
+    try:
+        criterion = results.criterion_from(b.get("criterion"), gc.preset(gc.DEFAULT_WELL_PRESET))
+        offsets = fit_values(float(b.get("start", 0)), float(b.get("stop", 0.3)), float(b.get("step", 0.01)))
+        alts = {str(k): float(str(v).replace(",", ".")) for k, v in (b.get("alts") or {}).items() if str(v).strip()}
+        base = criterion._replace(value=0.0)
+        fit = await run_in_threadpool(
+            planshet.compare_view, _project(), model, b.get("wells") or [], base.fallback,
+            b.get("slices") or {}, b.get("excluded") or [], alts, base, False,
+            (offsets, criterion.value), b.get("filters") or {})
+        fit["criterion"] = gc.to_dict(criterion._replace(value=fit["best"]["value"]))
+        return JSONResponse(fit)
+    except (ValueError, OSError, KeyError, TypeError) as e:
+        return _err("Не удалось подобрать критерий ГВК: %s" % e)
+
+
 async def planshet_fact(request: Request):
     """Факт ГИС и перфорации для планшета: ?wells=a|b&date=YYYY-MM-DD (пусто — последний замер)."""
     wells = [w.strip() for w in (request.query_params.get("wells") or "").split("|") if w.strip()]
@@ -1705,6 +1729,7 @@ def build_app() -> Starlette:
         Route("/api/planshet/facts", planshet_facts, methods=["POST"]),
         Route("/api/planshet/model-perfs", planshet_model_perfs, methods=["POST"]),
         Route("/api/planshet/compare", planshet_compare, methods=["POST"]),
+        Route("/api/planshet/fit", planshet_fit, methods=["POST"]),
         Route("/api/sources/build", sources_build, methods=["POST"]),
         Route("/api/averaging", averaging_get),
         Route("/api/averaging/well", averaging_well),

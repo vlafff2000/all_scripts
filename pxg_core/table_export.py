@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from datetime import datetime
 from typing import Any
 from urllib.parse import quote
@@ -58,7 +59,7 @@ def to_csv(table: dict) -> bytes:
 
 def to_xlsx(table: dict) -> bytes:
     from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font
+    from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
     wb = Workbook()
@@ -79,7 +80,39 @@ def to_xlsx(table: dict) -> bytes:
         if fmt:
             for r in range(2, ws.max_row + 1):
                 ws.cell(r, k).number_format = fmt
-    ws.freeze_panes = "A2"
+    styles = table.get("styles")
+    if isinstance(styles, list):
+        keys = {col.get("key"): k for k, col in enumerate(cols, 1)}
+        for style in styles:
+            if not isinstance(style, dict):
+                continue
+            fill, text = style.get("fill"), style.get("font")
+            background = PatternFill("solid", fgColor="FF" + fill) if isinstance(fill, str) and re.fullmatch(r"[0-9a-fA-F]{6}", fill) else None
+            font = Font(color="FF" + text) if isinstance(text, str) and re.fullmatch(r"[0-9a-fA-F]{6}", text) else None
+            scoped = style.get("columns") or []
+            columns = [keys[key] for key in scoped if isinstance(key, str) and key in keys] if scoped else list(keys.values())
+            for index in style.get("rows") or []:
+                if type(index) is not int or not 0 <= index < ws.max_row - 1:
+                    continue
+                for column in columns:
+                    cell = ws.cell(index + 2, column)
+                    if background:
+                        cell.fill = background
+                    if font:
+                        cell.font = font
+        ws.auto_filter.ref = ws.dimensions
+        for cell in ws[1]:
+            cell.fill = PatternFill("solid", fgColor="FF164E59")
+            cell.font = Font(bold=True, color="FFFFFFFF")
+        ws.freeze_panes = "B2"
+        if isinstance(table.get("note"), str) and table["note"]:
+            legend = wb.create_sheet("Обозначения" if ws.title != "Обозначения" else "Примечания")
+            legend["A1"] = table["note"]
+            legend["A1"].alignment = Alignment(wrap_text=True, vertical="top")
+            legend.column_dimensions["A"].width = 92
+            legend.row_dimensions[1].height = 45
+    else:
+        ws.freeze_panes = "A2"
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()
