@@ -186,6 +186,12 @@ def write_kit(p: Project, body: dict, sel: selection.Selection, cfg: Config) -> 
 
     results_path = (p.results or {}).get(str(body.get("scenario") or ""), "")
     explicit = conf.get("phase_model_file") or conf.get("data_file")
+    if not explicit and not results_path:
+        from .results import is_data_path
+
+        decks = {path for path in p.models.get("selected", []) if is_data_path(path) and os.path.isfile(path)}
+        if len(decks) == 1:
+            results_path = next(iter(decks))
     anchor = explicit or results_path
     if anchor:
         conf["phase_model_file"] = deck_path(str(anchor).strip().strip('"'))

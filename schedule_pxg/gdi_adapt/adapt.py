@@ -128,9 +128,14 @@ def _depression(strategy: str, wbp_model: float, p_res: np.ndarray, pbhp: np.nda
 
 def adapt_well(gdi: GDI, snap, pvt, cfg) -> AdaptResult:
     from .model_phases import assess_snapshot
+    from .pvt import RegionalPVT
 
     notes: List[str] = list(gdi.notes) + assess_snapshot(snap, pvt)
     problems: List[str] = []
+    if isinstance(pvt, RegionalPVT):
+        regions = getattr(snap, 'pvt_regions', None)
+        pvt = pvt.for_connections(regions, len(snap.cbp))
+        notes.append('Таблицы PVDG по PVTNUM соединений: %s.' % ', '.join(str(int(v)) for v in sorted(set(regions))))
 
     pdp_all = _depression(cfg.strategy, snap.wbp, gdi.wbp, gdi.bhp)
     valid = (pdp_all > 0) & (pdp_all < snap.cbp.min())
