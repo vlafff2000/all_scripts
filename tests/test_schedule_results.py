@@ -224,10 +224,15 @@ def test_model_data_file_api_keeps_exact_deck_for_tablet(tmp_path, monkeypatch):
             assert str(egrid) not in [m["id"] for m in models]
         assert Project.load(project).models == {"data_files": [str(deck)], "selected": [str(deck)]}
         model = next(m for m in client.get("/api/models").json()["models"] if m["selected"])
-        profile = client.get("/api/results/wellprofile",
-                             params={"model": model["id"], "date": "2026-01-25", "wells": "OBS1"})
+        params = {"model": model["id"], "date": "2026-01-25", "wells": "OBS1",
+                  "criterion": '{"logic":"sg_sgcr","value":0,"fallback":0.2}'}
+        profile = client.get("/api/results/wellprofile", params=params)
         assert profile.status_code == 200
-        assert profile.json()["step_date"] == "2026-02-01" and profile.json()["rows"][0]["cells"]
+        assert profile.json()["step_date"] == "2026-02-01"
+        cells = profile.json()["rows"][0]["cells"]
+        assert cells and all(c["thr"] == 0.2 for c in cells)
+        bad = client.get("/api/results/wellprofile", params={**params, "criterion": "[1]"})
+        assert bad.status_code == 400 and "объект настроек" in bad.json()["error"]
 
         models = client.post(endpoint, json={"path": str(pending)}).json()["models"]
         entry = next(m for m in models if m["id"] == str(pending))
