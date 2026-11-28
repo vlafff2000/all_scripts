@@ -1479,6 +1479,28 @@ async def adapt_loop_status(request: Request):
         return _err(str(e))
 
 
+async def adapt_loop_excel(request: Request):
+    from .gdi_adapt.excel_loop import workbook
+
+    try:
+        loop_id = _clean(request.query_params.get("id"))
+        info = adapt_loop.status(loop_id)
+        states = []
+        if "dates" in info:
+            for item in info["dates"]:
+                try:
+                    states.append(adapt_loop.status(loop_id, item["date"]))
+                except ValueError:
+                    continue
+        else:
+            states.append(info)
+        data = await run_in_threadpool(workbook, states)
+    except (ValueError, OSError, KeyError) as e:
+        return _err("Не удалось сформировать Excel итераций: %s" % e)
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": "attachment; filename=adaptation_iterations.xlsx"})
+
+
 async def adapt_loop_stop(request: Request):
     body = await request.json()
     try:
@@ -1759,6 +1781,7 @@ def build_app() -> Starlette:
         Route("/api/adapt/loop", adapt_loop_info),
         Route("/api/adapt/loop/start", adapt_loop_start, methods=["POST"]),
         Route("/api/adapt/loop/status", adapt_loop_status),
+        Route("/api/adapt/loop/excel", adapt_loop_excel),
         Route("/api/adapt/loop/stop", adapt_loop_stop, methods=["POST"]),
         Route("/api/adapt/loop/include", adapt_loop_include, methods=["POST"]),
         Route("/api/adapt/verify", adapt_verify, methods=["POST"]),

@@ -10,7 +10,7 @@ import xlsxwriter
 def workbook(run_dir):
     with open(os.path.join(run_dir, 'results.json'), encoding='utf-8') as f:
         result = json.load(f)
-    rows = result.get('rows') or []
+    rows = sorted(result.get('rows') or [], key=lambda r: (str(r.get('well', '')), str(r.get('date', ''))))
     if not rows:
         raise ValueError('В выбранном прогоне нет результатов адаптации.')
     out = io.BytesIO()
@@ -22,6 +22,7 @@ def workbook(run_dir):
     names = [f"{r.get('well', '')} · {r.get('date', '')} · {i + 1}" for i, r in enumerate(rows)]
     selection.write_column(0, 0, names)
     selection.hide()
+    wb.define_name('StudyList', f"='Выбор'!$A$1:$A${len(rows)}")
     params = ['well', 'date', 'source', 'qc', 'n_regimes', 'pi_mult', 'pi_lo', 'pi_hi', 'old_d', 'd',
               'r2_old', 'r2', 'mape_old', 'mape', 'a_gdi', 'b_gdi', 'a_model', 'b_model', 'wbp_model',
               'q_op', 'q_ratio', 'dp2_err_before', 'dp2_err_after', 'dep_hist_gdi', 'dep_hist_before',
@@ -90,7 +91,7 @@ def workbook(run_dir):
         ws.set_column('B:B', 26)
         ws.write('A1', 'Исследование', head)
         ws.write('B1', names[0])
-        ws.data_validation('B1', {'validate': 'list', 'source': f"='Выбор'!$A$1:$A${len(rows)}"})
+        ws.data_validation('B1', {'validate': 'list', 'source': '=StudyList'})
         ws.write_row('A3', ['Q ГДИ', 'ГДИ', 'Q модель', 'До', 'После'], head)
         for j in range(size):
             rr = j + 4
@@ -118,15 +119,15 @@ def workbook(run_dir):
         ws.set_column('P:P', 24)
         ws.set_column('Q:Q', 30)
         ws.freeze_panes(3, 0)
-    for title, key, ylabel in [('WPIMULT по датам', 'pi_mult', 'WPIMULT'), ('WDFAC по датам', 'd', 'WDFAC')]:
+    for title, key, ylabel in [('WPIMULT по датам', 'pi_mult', 'WPIMULT'), ('WDFAC по датам', 'd', 'WDFAC'), ('Депрессия по датам', 'dep_qmax', 'Депрессия, бар')]:
         ws = wb.add_worksheet(title)
         ws.write('A1', 'Исследование', head)
         ws.write('B1', names[0])
-        ws.data_validation('B1', {'validate': 'list', 'source': f"='Выбор'!$A$1:$A${len(rows)}"})
+        ws.data_validation('B1', {'validate': 'list', 'source': '=StudyList'})
         ws.write_row('A3', ['Дата', ylabel], head)
         for i, row in enumerate(rows):
             line = i + 4
-            ws.write_formula(i + 3, 0, f'=IF(Данные!H{2+i*size}=INDEX(Данные!H:H,2+(MATCH($B$1,Выбор!$A$1:$A${len(rows)},0)-1)*{size}),IFERROR(DATEVALUE(Данные!I{2+i*size}),NA()),NA())', wb.add_format({'num_format': 'dd.mm.yyyy'}))
+            ws.write_formula(i + 3, 0, f'=IF(Данные!H{2+i*size}=INDEX(Данные!H:H,2+(MATCH($B$1,Выбор!$A$1:$A${len(rows)},0)-1)*{size}),IFERROR(DATE(VALUE(LEFT(Данные!I{2+i*size},4)),VALUE(MID(Данные!I{2+i*size},6,2)),VALUE(MID(Данные!I{2+i*size},9,2))),NA()),NA())', wb.add_format({'num_format': 'dd.mm.yyyy'}))
             param_col = xlsxwriter.utility.xl_col_to_name(param_start + params.index(key))
             ws.write_formula(i + 3, 1, f'=IF(ISNUMBER(A{line}),IF(Данные!{param_col}{2+i*size}="",NA(),Данные!{param_col}{2+i*size}),NA())')
         chart = wb.add_chart({'type': 'scatter', 'subtype': 'straight_with_markers'})
@@ -136,5 +137,56 @@ def workbook(run_dir):
         ws.insert_chart('D3', chart, {'x_scale': 1.5, 'y_scale': 1.4})
         ws.set_column('A:B', 22)
         ws.freeze_panes(3, 0)
+    latest = {}
+    for row in rows:
+        well, date = str(row.get('well', '')), str(row.get('date', ''))
+        if well and (well not in latest or date > str(latest[well].get('date', ''))):
+            latest[well] = row
+    for title, key, label, logarithmic in [
+        ('Распределение WPIMULT', 'pi_mult', 'WPIMULT', True),
+        ('Распределение WDFAC', 'd', 'WDFAC', True),
+        ('Распределение депрессии', 'dep_qmax', 'Депрессия, бар', False),
+    ]:
+        ws = wb.add_worksheet(title)
+        values = [r.get(key) for r in latest.values()]
+        values = [float(v) for v in values if isinstance(v, (int, float)) and math.isfinite(v) and (not logarithmic or v > 0)]
+        if not values:
+            ws.write('A1', 'Нет данных для распределения')
+            continue
+        transformed = [math.log10(v) for v in values] if logarithmic else values
+        lo = math.floor(min(transformed) * 2) / 2 if logarithmic else min(transformed)
+        hi = max(math.ceil(max(transformed) * 2) / 2, lo + .5) if logarithmic else max(max(transformed), lo + 1)
+        n = max(1, round((hi-lo) / .5)) if logarithmic else 10
+        width = (hi-lo) / n
+        counts = [0] * n
+        for val in transformed:
+            counts[min(n-1, max(0, int((val-lo)/width)))] += 1
+        ws.write_row(0, 0, ['Интервал', 'Скважин'], head)
+        for j, count in enumerate(counts):
+            a, b = lo + j*width, lo + (j+1)*width
+            if logarithmic:
+                a, b = 10**a, 10**b
+            ws.write_row(j+1, 0, [f'{a:.4g} – {b:.4g}', count])
+        chart = wb.add_chart({'type': 'column'})
+        chart.add_series({'name': 'Скважин', 'categories': [title, 1, 0, n, 0], 'values': [title, 1, 1, n, 1]})
+        chart.set_title({'name': 'Распределение ' + label})
+        chart.set_x_axis({'name': label})
+        chart.set_y_axis({'name': 'Скважин'})
+        ws.insert_chart('D2', chart, {'x_scale': 1.5, 'y_scale': 1.4})
+        ws.set_column('A:B', 25)
+    ws = wb.add_worksheet('R² до и после')
+    ws.write_row(0, 0, ['Скважина', 'Дата', 'R² до', 'R² после'], head)
+    points = [r for r in rows if isinstance(r.get('r2_old'), (int, float)) and isinstance(r.get('r2'), (int, float))
+              and math.isfinite(r['r2_old']) and math.isfinite(r['r2'])]
+    for i, row in enumerate(points, 1):
+        ws.write_row(i, 0, [row.get('well', ''), row.get('date', ''), max(row['r2_old'], -1), row['r2']])
+    if points:
+        chart = wb.add_chart({'type': 'scatter'})
+        chart.add_series({'name': 'Скважины', 'categories': ['R² до и после', 1, 2, len(points), 2],
+                          'values': ['R² до и после', 1, 3, len(points), 3], 'marker': {'type': 'circle'}})
+        chart.set_x_axis({'name': 'R² до'})
+        chart.set_y_axis({'name': 'R² после'})
+        ws.insert_chart('F2', chart, {'x_scale': 1.5, 'y_scale': 1.4})
+    ws.set_column('A:D', 18)
     wb.close()
     return out.getvalue()

@@ -99,3 +99,35 @@ def test_results_stay_visible_after_restart_of_the_program():
             assert adapt_loop.stop(loops[0]['id']) == {'ok': True}          # остановка восстановленной записи ничего не ломает
         finally:
             adapt_loop.LOOPS.clear()
+
+
+def test_excel_exports_all_dates_and_live_charts(tmp_path, monkeypatch):
+    import io
+    from openpyxl import load_workbook
+    from starlette.testclient import TestClient
+    from schedule_pxg import api
+
+    work = tmp_path / 'work'
+    work.mkdir()
+    states = []
+    for date, rate in [('2024-01-01', 1000), ('2025-01-01', 2000)]:
+        state = {'status': 'done', 'date': date, 'wells': ['1'], 'thresholds': {'1': 10}, 'metric': 'dp2',
+                 'iterations': [
+                     {'k': 0, 'wells': {'1': {'q': [rate], 'err': 20, 'a_gdi': 1, 'b_gdi': 2, 'a_model': 3, 'b_model': 4}}, 'mults': {}},
+                     {'k': 1, 'wells': {'1': {'q': [rate], 'err': 5, 'a_gdi': 1, 'b_gdi': 2, 'a_model': 1, 'b_model': 2}}, 'mults': {'1': {'inc': 1.2, 'd': .001}}}]}
+        states.append(state)
+        import json
+        (work / ('loop_' + date + '.json')).write_text(json.dumps(state), encoding='utf-8')
+    class Batch:
+        state = {'status': 'done', 'dates': [{'date': s['date']} for s in states]}
+        workdir = str(work)
+        loop = None
+    monkeypatch.setitem(adapt_loop.LOOPS, 'test-export', {'batch': True, 'loop': Batch(), 'runner': None, 'jobs': []})
+    response = TestClient(api.build_app()).get('/api/adapt/loop/excel?id=test-export')
+    assert response.status_code == 200
+    wb = load_workbook(io.BytesIO(response.content))
+    assert wb['Все итерации'].max_row == 5
+    assert wb['Ошибка по итерациям']._charts
+    assert wb['Индикаторная по итерациям']._charts
+    assert wb['Ошибка по итерациям'].data_validations.dataValidation[0].formula1 == 'LoopStudies'
+    assert len(wb['Выбор']['A']) == 2
