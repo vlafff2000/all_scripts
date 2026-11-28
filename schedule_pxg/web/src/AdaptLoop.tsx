@@ -61,15 +61,15 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
   const results = bs ? bs.dates.flatMap(x => Object.values(x.results)) : []
   const doneDates = bs ? bs.dates.filter(x => x.status === 'done' || x.status === 'accepted' || x.status === 'skipped').length : 0
   return (
-    <section className="card">
+    <section className="card" id="adapt-model-run">
       <div className="step-head"><span className="step-n">5</span><h2>Запустить адаптацию</h2></div>
       <p className="lead">Одна кнопка. Программа сама гоняет копию модели по датам ГДИ (рестарт с нужного шага, дебиты режимов ГДИ), сравнивает депрессию с ГДИ и уточняет мульты, пока ошибка не уложится в порог. Оригинал модели не меняется. Всё найденное ниже можно изменить в «Дополнительно»: решение за вами.</p>
       <ul className="small" style={{ margin: '4px 0 10px', paddingLeft: 18 }}>
         <li>Скважин в расчёте: <b>{wells.length}</b> (из шага 4)</li>
-        <li>Модель: <b>{eff.model || 'не найдена'}</b>{!o.model && d?.model ? ' (определена по результатам сценария)' : ''}</li>
+        <li>Модель: <b>{eff.model || 'не найдена'}</b>{!o.model && d?.model ? ' (определена в проекте)' : ''}</li>
         <li>tNavigator: <b>{eff.exe || 'не найден'}</b></li>
         <li>Рабочая папка: <b>{eff.workdir}</b>{d?.work_exists ? ' (копия результатов уже есть)' : d?.results_gb ? ' (один раз скопируются результаты модели ≈ ' + fmt(d.results_gb, 0) + ' ГБ' + (d.free_gb !== null && d.free_gb !== undefined ? ', свободно ' + fmt(d.free_gb, 0) + ' ГБ' : '') + ')' : ''}</li>
-        <li>Даты ГДИ: все по очереди, от поздних к ранним; шаг рестарта определяется сам. Порог ошибки: {fmt(Number(o.threshold_pct), 1)} %</li>
+        <li>Даты отобранных ГДИ идут от поздних к ранним. Шаг рестарта определяется автоматически. Порог ошибки: {fmt(Number(o.threshold_pct), 1)} %</li>
       </ul>
       <div className="row">
         <button className="primary" onClick={start} disabled={busy || running || missing.length > 0}>Запустить адаптацию</button>
@@ -109,7 +109,8 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
         </div>
         <div className="row">
           <label className="grow">Снимки модели (папка запуска или snapshots.pkl из калькулятора), необязательно: тогда базовый прогон на дату не нужен
-            <input value={o.snapshots || ''} onChange={e => upd('snapshots', e.target.value)} placeholder={d?.snapshots || 'не заданы: базовый прогон делается сам'} /></label>
+            <input value={o.snapshots || ''} onChange={e => upd('snapshots', e.target.value)} placeholder="Пусто — программа сама выполнит базовый прогон" /></label>
+          {d?.snapshots && <button disabled={busy || running} onClick={() => upd('snapshots', d.snapshots)}>Взять последний снимок комплекта</button>}
           <label title="Ускорение расчёта на видеокарте NVIDIA (ключ --use-gpu). Если видеокарты или ключа нет, расчёт идёт на CPU и в журнале написана причина"><input type="checkbox" checked={o.gpu !== false} onChange={e => upd('gpu', e.target.checked)} /> Считать на GPU</label>
           <label title="Нужны снимки модели: скважины, у которых формула уже обещает ошибку в пределах порога, принимаются без прогона"><input type="checkbox" checked={!!o.accept_formula} onChange={e => upd('accept_formula', e.target.checked)} /> Принять по формуле без прогона</label>
         </div>

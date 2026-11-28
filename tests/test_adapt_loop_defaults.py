@@ -41,6 +41,16 @@ def test_defaults_auto_and_saved_wins():
         assert (b['model'], b['workdir'], b['exe']) == ('Z:/my.data', 'Z:/w', 'Z:/t.exe')
 
 
+def test_defaults_use_the_data_file_selected_in_results(tmp_path):
+    root = _model(str(tmp_path / 'model'))
+    deck = os.path.join(root, 'OTHER.DATA')
+    old_result = os.path.join(root, 'RESULTS', 'BASE', 'BASE.UNRST')
+    p = SimpleNamespace(adapt={}, results={'s': old_result}, models={'selected': [deck]})
+    assert adapt_loop.defaults(p, str(tmp_path))['model'] == deck
+    assert adapt_loop._find_data(deck) == deck
+    assert adapt_loop._find_data(os.path.join(root, 'missing.data')) == ''
+
+
 def test_start_requires_something_clear_when_nothing_found():
     import pytest
     p = SimpleNamespace(adapt={}, results={})
