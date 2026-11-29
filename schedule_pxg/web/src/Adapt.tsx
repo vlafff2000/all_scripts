@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from 'react'
 import PageHead from './PageHead'
 import AdaptResults from './AdaptResults'
 import AdaptLoop from './AdaptLoop'
+import AdaptAssessment from './AdaptAssessment'
+import { AdaptStep, AdaptTableWindow } from './AdaptStep'
 import {
-  AdaptColCheck, AdaptColumns, AdaptConfig, adaptCheckColumns, adaptCode, AdaptRequest, AdaptSelection, AdaptSettings, AdaptState, adaptKit, adaptSelect, getAdapt, getAdaptColumns, pickFile, pickFolder,
+  AdaptColCheck, AdaptColumns, AdaptConfig, adaptCheckColumns, adaptCode, AdaptRequest, AdaptSelection, AdaptSettings, AdaptState, adaptKit, adaptSelect, getAdapt, getAdaptColumns, pickFile,
 } from './api'
 
 const ROLES: [string, string][] = [['well', 'Скважина'], ['date', 'Дата'], ['wbp', 'Рпл'], ['bhp', 'Рзаб'], ['q', 'Дебит']]
@@ -31,7 +33,6 @@ export default function Adapt() {
   const [studyOv, setStudyOv] = useState<Record<string, boolean>>({})
   const [sel, setSel] = useState<AdaptSelection | null>(null)
   const [filter, setFilter] = useState('all')
-  const [out, setOut] = useState('')
   const [kit, setKit] = useState('')
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
@@ -41,7 +42,7 @@ export default function Adapt() {
   const guard = async (f: () => Promise<void>) => { setBusy(true); setMsg(''); try { await f() } catch (e) { setMsg((e as Error).message) } finally { setBusy(false) } }
   useEffect(() => {
     getAdapt().then(s => {
-      setSt(s); setKit(s.kit); setOut(s.kit); setDb(s.db); setCols(s.cols); setSettings(s.saved_settings); setConfig(s.saved_config); setOverrides(s.overrides); setStudyOv(s.study_overrides || {})
+      setSt(s); setKit(s.kit); setDb(s.db); setCols(s.cols); setSettings(s.saved_settings); setConfig(s.saved_config); setOverrides(s.overrides); setStudyOv(s.study_overrides || {})
       setScenario(s.scenario || s.scenarios.find(x => x.path)?.name || '')
       if (s.db) getAdaptColumns(s.db, s.sheet).then(setColsInfo).catch(() => undefined)
     }).catch(e => setMsg((e as Error).message))
@@ -62,7 +63,7 @@ export default function Adapt() {
   const pick = () => guard(async () => {
     const r = await pickFile(db)
     if (!r.path) return
-    setDb(r.path); setSel(null)
+    setDb(r.path); setSel(null); setCheck(null)
     const c = await getAdaptColumns(r.path)
     setColsInfo(c); setCols(c.detected)
   })
@@ -85,13 +86,10 @@ export default function Adapt() {
     upd('well_bounds', Object.keys(wb).length ? wb : null)
   }
   const makeKit = () => guard(async () => {
-    const dir = out || (await pickFolder(out))
-    if (!dir) return
-    setOut(dir)
-    const r = await adaptKit({ ...req(), out: dir })
-    setKit(dir)
+    const r = await adaptKit({ ...req(), out: '' })
+    setKit(r.folder)
     setCode(r.code)
-    setMsg('Комплект готов: ' + r.folder + ', скважин: ' + r.wells.length + '. Дальше шаг 5: скопируйте код и запустите его в тНавигаторе.')
+    setMsg('Комплект готов: ' + r.folder + ', скважин: ' + r.wells.length + '. Дальше откройте «Расчёт по формуле» и пересчитайте по исходному RSM.')
   })
 
   const rows = useMemo(() => (sel?.rows || []).filter(r =>
@@ -104,11 +102,10 @@ export default function Adapt() {
     <main className="workspace">
       <PageHead title="Адаптация по ГДИ" lede="Подбираем для каждой скважины множитель продуктивности (WPIMULT) и D-фактор так, чтобы модель повторяла результаты ГДИ. Здесь готовим запуск: какие исследования и скважины брать, в каких границах подбирать." />
 
-      <section className="card">
-        <div className="step-head"><span className="step-n">1</span><h2>База ГДИ</h2></div>
+      <AdaptStep title="1. База ГДИ" help="Укажите Excel, проверьте столбцы, единицы и число исследований по скважинам." initiallyOpen>
         <p className="lead">Файл, который собрала «Работа с исходными данными» (модуль «Преобразование таблиц ГДИ в базу»). Коэффициенты a и b берутся не из файла, а считаются заново по режимам.</p>
         <div className="row">
-          <label className="grow">Файл<input value={db} onChange={e => setDb(e.target.value)} placeholder="Путь к БД ГДИ (.xlsx)" /></label>
+          <label className="grow">Файл<input value={db} onChange={e => { setDb(e.target.value); setColsInfo(null); setCheck(null); setSel(null) }} placeholder="Путь к БД ГДИ (.xlsx)" /></label>
           <button onClick={pick} disabled={busy}>Выбрать файл</button>
           {db && !colsInfo && <button onClick={() => guard(async () => { const c = await getAdaptColumns(db); setColsInfo(c); setCols(c.detected) })} disabled={busy}>Прочитать столбцы</button>}
         </div>
@@ -121,16 +118,22 @@ export default function Adapt() {
           <label>Дебит в файле<select value={set.q_units} onChange={e => setSettings(s => ({ ...s, q_units: e.target.value }))}>
             {st.q_units.map(u => <option key={u} value={u}>{Q_UNITS[u] || u}</option>)}</select></label>
         </div>}
-        {colsInfo && <div className="row"><button onClick={applyCols} disabled={busy}>Применить столбцы</button>
-          {check && <span className={check.ok ? 'ok' : 'warn'}>{check.ok ? 'Столбцы применены.' : 'Нужно поправить столбцы.'}</span>}</div>}
+        {colsInfo && <div className="row"><button onClick={applyCols} disabled={busy}>Проверить столбцы и базу</button>
+          {check && <span className={check.ok ? 'ok' : 'warn'}>{check.ok ? 'Столбцы распознаны.' : 'Нужно поправить столбцы.'}</span>}</div>}
         {check && <div className="scroll"><table className="data-grid dense pick"><thead><tr><th>Роль</th><th>Столбец</th><th>Разобрано значений</th><th>Примеры</th></tr></thead>
           <tbody>{check.roles.map(r => <tr key={r.role} className={r.valid ? '' : 'warnrow'}><td>{r.title}</td><td>{r.col || '—'}</td><td>{r.valid} из {r.total}</td><td className="muted small">{r.examples.join(' · ')}</td></tr>)}</tbody></table>
           {check.problems.map((x, i) => <p key={i} className="note warn">{x}</p>)}</div>}
+        {!!check?.inventory.length && <AdaptTableWindow title="Исследования в исходной базе">
+          <p>{check.inventory.length} скважин, {check.inventory.reduce((sum, row) => sum + row.studies, 0)} исследований по уникальным датам.</p>
+          <div className="scroll" style={{ maxHeight: 300 }}><table className="data-grid dense">
+            <thead><tr><th>Скважина</th><th>Исследований</th></tr></thead>
+            <tbody>{check.inventory.map(row => <tr key={row.well}><td>{row.well}</td><td>{row.studies}</td></tr>)}</tbody>
+          </table></div>
+        </AdaptTableWindow>}
         {colsInfo && <p className="muted small">Строк в файле: {colsInfo.rows}. Давления должны быть абсолютными.</p>}
-      </section>
+      </AdaptStep>
 
-      <section className="card">
-        <div className="step-head"><span className="step-n">2</span><h2>Какие исследования брать</h2></div>
+      <AdaptStep title="2. Отбор исследований" help="Задайте допустимое качество и период. Проверьте настройки исправления дат по давлению.">
         <div className="row">
           <label>Модель (откуда взять скважины)<select value={scenario} onChange={e => setScenario(e.target.value)}>
             <option value="">— скважины проекта —</option>
@@ -146,10 +149,9 @@ export default function Adapt() {
         </div>
         <p className="muted small">Подбор даты — временная мера на случай ошибок ручного ввода даты в БД ГДИ: если Pпл ГДИ расходится с давлением модели и средним по объекту, программа ищет в окне ±{set.date_fix_window ?? 120} сут дату, где давление совпадает. Каждое исправление показано ниже с причиной; отключить можно целиком или оставить исходную дату по скважине.</p>
         <p className="muted small">По каждой скважине проверяется качество всех исследований; берётся самое свежее из прошедших проверку. Модель задаёт, какие скважины вообще можно адаптировать.</p>
-      </section>
+      </AdaptStep>
 
-      <section className="card">
-        <div className="step-head"><span className="step-n">3</span><h2>Настройки подбора</h2></div>
+      <AdaptStep title="3. Параметры адаптации" help="Выберите формулу притока и допустимые диапазоны WPIMULT и D-фактора. Затем сформируйте список исследований.">
         <div className="row">
           <label className="grow">Что сохранять<select value={cfg.strategy} onChange={e => upd('strategy', e.target.value)}>
             {STRATEGIES.map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
@@ -170,13 +172,13 @@ export default function Adapt() {
           <label>Мин. режимов<input style={{ width: 80 }} defaultValue={cfg.min_regimes} onBlur={e => { const v = num(e.target.value); if (v !== undefined) upd('min_regimes', v) }} /></label>
         </div>
         <p className="muted small">Границы можно задать и для отдельной скважины в таблице ниже (пустое поле — общие границы).</p>
-        <div className="row"><button className="primary" onClick={() => run()} disabled={busy || !db || !colsInfo}>Подобрать исследования и скважины</button></div>
+        <div className="row"><button className="primary" onClick={() => run()} disabled={busy || !db || !colsInfo}>Отобрать исследования и скважины</button></div>
         {msg && <p className="note">{msg}</p>}
-      </section>
+      </AdaptStep>
 
-      {sel && <section className="card">
-        <div className="step-head"><span className="step-n">4</span><h2>Скважины и исследования</h2></div>
+      {sel && <AdaptStep title="4. Проверка отбора и выбор скважин" help="Проверьте итоговый список. Флажок скважины и решение по исследованию можно менять в таблицах, в том числе в отдельном окне." initiallyOpen>
         <p className="lead">Выбрано <b>{sel.counts.included}</b> из {sel.counts.wells_db} скважин БД ГДИ. Нет в модели: {sel.counts.no_model}; все ГДИ забракованы: {sel.counts.all_bad}; старше допустимого: {sel.counts.old}; в модели есть, а ГДИ нет: {sel.counts.model_only}.</p>
+        <p>В работу вошло <b>{sel.counts.studies_included}</b> исследований из {sel.counts.studies_total}. Отложено {sel.counts.studies_total - sel.counts.studies_included}.</p>
         <p className="lead">Ручных решений: <b>{sel.counts.manual}</b>{sel.counts.manual > 0 && <> · <button onClick={resetDecisions} disabled={busy}>Сбросить все ручные решения</button></>}</p>
         <p className="muted small">Программа лишь советует: замечания по качеству показаны в таблице исследований. Окончательное решение по каждому исследованию за инженером.</p>
         {sel.notes.map((n, i) => <p key={i} className="muted small">{n}</p>)}
@@ -192,16 +194,15 @@ export default function Adapt() {
           <label>Показать<select value={filter} onChange={e => setFilter(e.target.value)}>
             <option value="all">все</option><option value="on">включённые</option><option value="off">выключенные</option>
             <option value="bad">все ГДИ забракованы</option><option value="nomodel">нет в модели</option></select></label>
-          <button className="primary" onClick={makeKit} disabled={busy || !sel.counts.included}>Подготовить комплект для тНавигатора</button>
+          <button className="primary" onClick={makeKit} disabled={busy || !sel.counts.included}>Сохранить комплект расчёта по формуле</button>
         </div>
         <div className="row">
           <label className="grow">Файл модели .data для PVT и кубов
             <input value={String(cfg.phase_model_file ?? '')} onChange={e => setConfig(c => ({ ...c, phase_model_file: e.target.value }))} placeholder="По умолчанию из выбранного сценария" />
           </label>
-          <label className="grow">Папка для комплекта (создайте или выберите пустую, например D:\PHG\gdi_kit)<input value={out} onChange={e => setOut(e.target.value)} placeholder="Куда сложить файлы для тНавигатора" /></label>
-          <button onClick={() => guard(async () => { const d = await pickFolder(out); if (d) setOut(d) })} disabled={busy}>Выбрать папку…</button>
         </div>
-        <p className="muted small">Файл выбирать не нужно: программа сама создаст в этой папке код и данные. Если папку не указать, откроется окно выбора папки.</p>
+        <p className="muted small">Для каждой модели комплект сохраняется в её служебной папке Schedule.</p>
+        <AdaptTableWindow title="Скважины">
         <div className="scroll" style={{ maxHeight: 520 }}><table className="data-grid dense pick"><thead><tr>
           <th /><th>Скв. БД</th><th>В модели</th><th>ГДИ в БД</th><th>Прошли</th><th>Взято</th><th>Качество</th><th>Возраст, лет</th><th>Режимов</th><th>a</th><th>b</th>
           <th>WPIMULT от</th><th>до</th><th>D до</th><th>Примечание</th></tr></thead>
@@ -216,40 +217,49 @@ export default function Adapt() {
               <td><input style={{ width: 80 }} defaultValue={wb.dfac_bounds?.[1] ?? ''} placeholder={String(dm[1])} onBlur={e => bound(r.well, 'dfac_bounds', 1, e.target.value)} /></td>
               <td className="muted small">{r.note}</td></tr>
           })}</tbody></table></div>
-        <h3>Исследования ГДИ</h3>
+        </AdaptTableWindow>
+        <AdaptTableWindow title="Исследования ГДИ">
         <p className="muted small">Что решила программа, и почему. Выберите для каждого исследования: брать, не брать или оставить решение программы. Исследование, которое программа забраковала, можно взять вручную: замечание останется в таблице.</p>
         <div className="scroll" style={{ maxHeight: 420 }}><table className="data-grid dense pick"><thead><tr>
           <th>Скв. БД</th><th>В модели</th><th>Дата</th><th>Качество (программа)</th><th>Замечание программы</th><th>Решение инженера</th><th>В расчёте</th><th>Режимов</th><th>a</th><th>b</th></tr></thead>
           <tbody>{sel.studies.map(s => {
             const d = decisionOf(s.manual)
-            return <tr key={s.key} className={s.use ? '' : 'dim'}>
+            return <tr key={s.key} className={s.selected ? '' : 'dim'}>
               <td>{s.well}</td><td>{s.model || '—'}</td><td>{s.date}</td><td>{STATUS[s.status] || s.status}</td>
               <td className="muted small">{[s.reasons, s.warnings].filter(Boolean).join('; ') || '—'}</td>
               <td><select value={d} disabled={busy} onChange={e => decide(s.key, e.target.value as Decision)} aria-label="Решение по исследованию">
                 {(Object.keys(DECISION_TITLE) as Decision[]).map(k => <option key={k} value={k}>{DECISION_TITLE[k]}</option>)}</select>
                 {d !== 'auto' && <span className="muted small"> вручную</span>}</td>
-              <td className={s.use ? 'ok' : ''}>{s.use ? 'да' : 'нет'}</td>
+              <td className={s.selected ? 'ok' : ''}>{s.selected ? 'да' : 'нет'}</td>
               <td>{s.n_regimes}</td><td>{fmt(s.a, 4)}</td><td>{fmt(s.b, 5)}</td></tr>
           })}</tbody></table></div>
+        </AdaptTableWindow>
         {sel.model_only.length > 0 && <p className="muted small">В модели есть, а исследований нет: {sel.model_only.slice(0, 60).join(', ')}{sel.model_only.length > 60 ? ' …' : ''}</p>}
-      </section>}
-      <AdaptLoop req={req} wells={(sel?.rows || []).filter(r => r.include).map(r => r.model)} kit={kit} />
-      <details className="card">
+      </AdaptStep>}
+      <AdaptStep title="5. Оценка текущей настройки модели" help="ГДМ читает исходный RSM и сравнивает отклик текущей модели с ГДИ. Проверьте ошибки и причины пропуска, затем отметьте скважины для настройки.">
+        <AdaptAssessment request={req} available={!!sel?.counts.included} excluded={overrides} toggle={toggle} />
+      </AdaptStep>
+      <AdaptStep title="6. Запуск и результаты автоцикла" help="Проверьте пути к модели и tNavigator. Здесь видны ход расчёта, результаты и итоговый include с мультами.">
+        <AdaptLoop req={req} wells={(sel?.rows || []).filter(r => r.include).map(r => r.model)} kit={kit} />
+      </AdaptStep>
+      <AdaptStep title="7. Расчёт по формуле и экспорт" help="Выберите автоматическое чтение RSM или ранее полученные снимки. Ниже доступны графики и выгрузка результатов.">
+      <details>
         <summary className="muted">Дополнительно: расчёт по формуле без прогона модели (через калькулятор графиков тНавигатора)</summary>
       <section className="card">
         <div className="step-head"><span className="step-n">+</span><h2>Расчёт по формуле через калькулятор тНавигатора</h2></div>
         <p className="lead">Один раз читаем данные модели по отобранным скважинам. Править код не нужно: путь к комплекту уже вписан.</p>
         <ol className="steps">
           <li>Нажмите «Копировать код».</li>
-          <li>В тНавигаторе откройте результаты модели с отрисовкой кубов. В «Шаблонах графиков» откройте калькулятор шаблона с графиками по перфорациям, вставьте код и нажмите «Вычислить». Если графики по перфорациям всё ещё недоступны, используйте тестовый прогон модели. <button type="button" onClick={() => document.getElementById('adapt-model-run')?.scrollIntoView({ block: 'start' })}>К запуску адаптации по модели</button></li>
-          <li>Дождитесь строки «Готово» в консоли тНавигатора и вернитесь сюда: результаты читаются на шаге 6.</li>
+          <li>В тНавигаторе откройте результаты модели с отрисовкой кубов. В «Шаблонах графиков» откройте калькулятор шаблона с графиками по перфорациям, вставьте код и нажмите «Вычислить». Если графики по перфорациям всё ещё недоступны, используйте тестовый прогон модели. <button type="button" onClick={() => { const block = document.getElementById('adapt-model-run'); const step = block?.closest('details'); if (step) step.open = true; block?.scrollIntoView({ block: 'start' }) }}>К запуску адаптации по модели</button></li>
+          <li>Дождитесь строки «Готово» в консоли тНавигатора и вернитесь сюда: откройте результаты расчёта ниже.</li>
         </ol>
         <div className="row"><button className="primary" onClick={copyCode} disabled={busy || !kit}>Копировать код</button>
-          <span className="muted small">{kit ? 'Файл: ' + kit + (kit.includes('\\') ? '\\' : '/') + 'code.py' : 'Кнопка станет активной после шага 4: выберите скважины и нажмите «Подготовить комплект для тНавигатора».'}</span></div>
+          <span className="muted small">{kit ? 'Файл: ' + kit + (kit.includes('\\') ? '\\' : '/') + 'code.py' : 'Кнопка станет активной после шага 4: выберите скважины и нажмите «Сохранить комплект расчёта по формуле».'}</span></div>
         {code && <textarea readOnly rows={8} value={code} onFocus={e => e.currentTarget.select()} style={{ width: '100%', fontFamily: 'monospace', fontSize: 12 }} />}
       </section>
-      <AdaptResults kit={kit} config={cfg} />
       </details>
+      <AdaptResults kit={kit} config={cfg} />
+      </AdaptStep>
     </main>
   )
 }

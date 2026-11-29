@@ -62,7 +62,7 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
   const doneDates = bs ? bs.dates.filter(x => x.status === 'done' || x.status === 'accepted' || x.status === 'skipped').length : 0
   return (
     <section className="card" id="adapt-model-run">
-      <div className="step-head"><span className="step-n">5</span><h2>Запустить адаптацию</h2></div>
+      <h2>Запуск адаптации на модели</h2>
       <p className="lead">Одна кнопка. Программа сама гоняет копию модели по датам ГДИ (рестарт с нужного шага, дебиты режимов ГДИ), сравнивает депрессию с ГДИ и уточняет мульты, пока ошибка не уложится в порог. Оригинал модели не меняется. Всё найденное ниже можно изменить в «Дополнительно»: решение за вами.</p>
       <ul className="small" style={{ margin: '4px 0 10px', paddingLeft: 18 }}>
         <li>Скважин в расчёте: <b>{wells.length}</b> (из шага 4)</li>
@@ -118,6 +118,8 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
         <p className="muted small">Шаг рестарта берётся из журнала расчёта модели (RESULTS/*.job.log); вручную нужен только если журнала нет. Прогоны идут строго по одному, от поздних дат к ранним (рестарт с ранней даты перезаписывает шаги, нужные для поздних). Порог по скважине задаётся в настройках критерия депрессии и приоритетнее общего.</p>
       </details>
       {msg && <p className="note">{msg}</p>}
+      {(bs || st)?.source_restart && <p className="muted small">Последний сохранённый рестарт оригинала: {(bs || st)?.source_restart?.date}, шаг {(bs || st)?.source_restart?.step}.</p>}
+      {(bs || st)?.work_restart && <p className="muted small">До сверки рабочей копии: {(bs || st)?.work_restart?.date}, шаг {(bs || st)?.work_restart?.step}.</p>}
       {st?.job && running && <p className="muted small">tNavigator: шаг {st.job.step || '…'}, {fmt(st.job.seconds, 0)} с</p>}
       {st?.skipped_dates && st.skipped_dates.length > 0 && <p className="muted small">Один цикл ведётся по одной дате ГДИ: скважины с другой датой ({st.skipped_dates.join(', ')}) пропущены; запустите цикл для их даты отдельно.</p>}
       {st?.skipped && Object.entries(st.skipped).map(([w, r]) => <p key={w} className="muted small">Скв. {w}: {r}</p>)}

@@ -74,6 +74,19 @@ def _dir_gb(path: str, cap: int = 5000) -> float:
     return total / 2 ** 30
 
 
+def model_schedule_folder(model: str) -> str:
+    """Отдельная служебная папка для каждого .data рядом с моделью."""
+    import hashlib
+    import re
+
+    path = os.path.abspath(model)
+    stem = os.path.splitext(os.path.basename(path))[0]
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", stem)
+    if safe != stem:
+        safe += "-" + hashlib.sha256(stem.encode("utf-8")).hexdigest()[:8]
+    return os.path.join(os.path.dirname(path), "Schedule", safe)
+
+
 def defaults(p, folder: str) -> dict:
     """Всё, что можно определить само, чтобы инженеру оставалась одна кнопка «Запустить»: модель, tNavigator, рабочая папка,
     снимки комплекта. Сохранённые настройки приоритетнее найденного; решение всегда за инженером (любое значение можно изменить)."""
@@ -85,7 +98,7 @@ def defaults(p, folder: str) -> dict:
     catalog_model = decks[0] if len(decks) == 1 else ''
     model = str(saved.get('model') or '') or catalog_model or _find_data(res)
     exe = str(saved.get('exe') or '') or next(iter(tnav_run.find_exe()), '')
-    work = str(saved.get('workdir') or '') or os.path.join(folder, 'adapt_work')
+    work = str(saved.get('workdir') or '') or (os.path.join(model_schedule_folder(model), 'gdi_runs') if model else os.path.join(folder, 'adapt_work'))
     snaps = ''
     if a.get('kit'):
         try:
@@ -139,9 +152,12 @@ def _restore(workdir: str) -> None:
 
 def info(p, folder: str = '') -> dict:
     saved = dict((p.adapt or {}).get('tnav') or {})
+    auto = defaults(p, folder)
     if not LOOPS:
-        _restore(str(saved.get('workdir') or os.path.join(folder, 'adapt_work')) if folder or saved.get('workdir') else '')
-    return {'saved': saved, 'candidates': tnav_run.find_exe(saved.get('exe', '')), 'defaults': defaults(p, folder),
+        _restore(auto['workdir'])
+        if not LOOPS and folder and not saved.get('workdir'):
+            _restore(os.path.join(folder, 'adapt_work'))
+    return {'saved': saved, 'candidates': tnav_run.find_exe(saved.get('exe', '')), 'defaults': auto,
             'loops': [dict(id=i, **_brief(v)) for i, v in LOOPS.items()]}
 
 
@@ -172,7 +188,10 @@ def start(p, folder: str, opts: dict, sel, cfg: Config) -> dict:
     auto = defaults(p, folder)
     exe = str(opts.get('exe') or auto['exe'] or '').strip().strip('"')
     model = str(opts.get('model') or auto['model'] or '').strip().strip('"')
-    work = str(opts.get('workdir') or auto['workdir'] or '').strip().strip('"')
+    requested_work = opts.get('workdir')
+    if not requested_work and model and model != auto['model']:
+        requested_work = os.path.join(model_schedule_folder(model), 'gdi_runs')
+    work = str(requested_work or auto['workdir'] or '').strip().strip('"')
     if 'batch' not in opts:
         opts = dict(opts, batch=True)                  # по умолчанию все даты по очереди
     if not exe or not os.path.isfile(exe):
@@ -186,11 +205,13 @@ def start(p, folder: str, opts: dict, sel, cfg: Config) -> dict:
         raise ValueError('Укажите рабочую папку: в неё копируются результаты модели и пишутся прогоны (нужно место как под RESULTS модели).')
     if os.path.normcase(os.path.abspath(work)) == os.path.normcase(os.path.dirname(os.path.abspath(model))):
         raise ValueError('Рабочая папка не может совпадать с папкой модели: оригинал менять нельзя.')
-    chosen = chosen_for_kit(sel, False)
+    chosen = chosen_for_kit(sel, cfg.all_dates)
     if not chosen:
         raise ValueError('Не выбрано ни одной скважины: выполните шаг 4.')
     only = set(str(w) for w in (opts.get('wells') or []))
     gdis = [dataclasses.replace(g, wname=name) for name, g in chosen if not only or name in only]
+    if not gdis:
+        raise ValueError('После фильтра скважин не осталось исследований для расчёта.')
     batch = bool(opts.get('batch'))
     dates = sorted({g.date for g in gdis})
     want = str(opts.get('date') or '')
@@ -231,7 +252,11 @@ def start(p, folder: str, opts: dict, sel, cfg: Config) -> dict:
         try:
             loop._push(status='running', message='проверяю tNavigator')                   # сразу «идёт»: проверка версии и копия RESULTS могут занять минуты
             loop.state['tnav_version'] = tnav_run.probe(exe)['version']       # версия tNavigator видна в итогах и в журнале
-            loop._push(status='running', message='копирую RESULTS модели (один раз, десятки ГБ)')
+            loop._push(status='running', message='проверяю рабочую копию RESULTS')
+            for label, root in (('source', os.path.dirname(model)), ('work', work)):
+                step = case_build.last_saved_restart(root, model)
+                if step:
+                    loop.state[f'{label}_restart'] = {'step': step[0], 'date': step[1].strftime('%Y-%m-%d')}
             case_build.ensure_results(os.path.dirname(os.path.abspath(model)), work, data_name=os.path.basename(model))
             loop.state['link_notes'] = case_build.link_model_folders(os.path.dirname(os.path.abspath(model)), work, text_ext=_names(opts.get('copy_ext')), full_dirs=_names(opts.get('full_dirs')))       # INCLUDE и др. - ссылками, без копий
         except Exception as e:
@@ -301,10 +326,15 @@ def batch_include_lines(dates: list, one_date: str = '') -> tuple:
             raise ValueError('В очереди пока нет результатов.')
         lines = ['-- Мульты очереди ГДМ (итоговые от базовой модели), все на одну дату %s: действуют с неё весь период' % one_date]
         return lines + _keywords(when, rows, True), len(rows)
-    lines = ['-- Мульты очереди ГДМ (итоговые от базовой модели, лучшая итерация каждой скважины)']
+    lines = ['-- Очередь ГДМ: приращения WPIMULT и абсолютные значения WDFAC']
+    previous = {}
     n = 0
-    for item in dates:
-        rows = [(w, r['inc'], r.get('d')) for w, r in sorted(item['results'].items())]
+    for item in sorted(dates, key=lambda x: x['date']):
+        rows = []
+        for well, result in sorted(item['results'].items()):
+            total = result['inc']
+            rows.append((well, total / previous.get(well, 1.0), result.get('d')))
+            previous[well] = total
         if rows:
             lines += _keywords(datetime.strptime(item['date'], '%Y-%m-%d'), rows, True)
             n += len(rows)

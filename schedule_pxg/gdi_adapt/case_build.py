@@ -324,7 +324,9 @@ def link_model_folders(src_dir: str, workdir: str, data_name: str = '', text_ext
     for name in sorted(os.listdir(src_dir)):
         full = os.path.join(src_dir, name)
         dst = os.path.join(workdir, name)
-        if name.casefold() == 'results' or os.path.normcase(os.path.abspath(full)) == os.path.normcase(workdir) or not os.path.isdir(full):
+        if name.casefold() == 'results' or not os.path.isdir(full):
+            continue
+        if os.path.normcase(workdir).startswith(os.path.normcase(os.path.abspath(full) + os.sep)) or os.path.normcase(full) == os.path.normcase(workdir):
             continue
         if _full_dir(name, fulls):
             if not os.path.lexists(dst):
@@ -371,7 +373,12 @@ def ensure_results(src_dir: str, workdir: str, progress: Optional[Callable[[int,
     todo = []
     for f in files:
         d = os.path.join(dst, os.path.relpath(f, src))
-        if not os.path.exists(d) or os.path.getsize(d) != os.path.getsize(f):
+        original = os.stat(f)
+        try:
+            copy = os.stat(d)
+        except FileNotFoundError:
+            copy = None
+        if copy is None or (copy.st_size, copy.st_mtime_ns) != (original.st_size, original.st_mtime_ns):
             todo.append(f)
     if not todo:
         return dst
@@ -484,3 +491,18 @@ def restart_step_from_log(steps: Sequence[Tuple[int, float]], t: float) -> int:
     if not before:
         raise CaseError('в журнале расчёта нет шага не позже даты ГДИ')
     return max(before)
+
+
+def last_saved_restart(root: str, model: str):
+    directory = os.path.join(root, "RESULTS")
+    stem = os.path.splitext(os.path.basename(model))[0].casefold()
+    if not os.path.isdir(directory):
+        return None
+    matches = [name for name in os.listdir(directory) if name.casefold() == stem]
+    if len(matches) != 1:
+        return None
+    meta = os.path.join(directory, matches[0], "outsol_ts_maps.meta")
+    try:
+        return max(restart_steps_from_meta(meta), key=lambda step: step[1], default=None)
+    except OSError:
+        return None

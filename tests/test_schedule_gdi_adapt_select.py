@@ -369,3 +369,39 @@ def test_rsm_provider_reads_original_without_copy(tmp_path):
         provider(SimpleNamespace(wname='295', date=dt.datetime(2050, 1, 1)))
     assert hashlib.sha256(rsm.read_bytes()).hexdigest() == before
     assert sorted(p.name for p in run.iterdir()) == ['result.EGRID', 'result.RSM']
+
+
+def test_assessment_reports_unreachable_rate_and_preserves_other_wells(monkeypatch):
+    from types import SimpleNamespace
+    from schedule_pxg.gdi_adapt import assessment
+
+    date = pd.Timestamp('2025-01-01')
+    gdi = SimpleNamespace(date=date)
+    from dataclasses import dataclass
+    @dataclass
+    class Study:
+        date: object
+        wname: str
+        wbp: object
+        bhp: object
+        q: object
+
+    actual = Study(gdi.date, '1', np.array([100., 100.]), np.array([90., 80.]), np.array([1000., 2000.]))
+    chosen = [('A', actual), ('B', actual), ('C', actual)]
+    monkeypatch.setattr(assessment.selection, 'chosen_for_kit', lambda *_: chosen)
+    def snapshot(study):
+        if study.wname == 'C':
+            raise assessment.AdaptError('Нет сводки скважины')
+        return SimpleNamespace(t_date='01.01.2025', wbp=100., name=study.wname)
+    monkeypatch.setattr(assessment, 'RsmProvider', lambda *_: snapshot)
+    monkeypatch.setattr(assessment, 'model_pvt', lambda *args, **kwargs: object())
+    monkeypatch.setattr(assessment, 'ModelCells', lambda *_: SimpleNamespace(attach=lambda *_: None, read=lambda *_: ([], 'Нет куба')))
+    monkeypatch.setattr(assessment, 'assess_snapshot', lambda *_: [])
+    monkeypatch.setattr(assessment.physics, 'Inflow', lambda snap, *_: SimpleNamespace(
+        dp_for_rate=lambda _: np.array([10., 20. if snap.name == 'A' else np.nan])))
+    selected = SimpleNamespace(rows=[SimpleNamespace(well=w, model=m, include=True) for w, m in zip(('1', '2', '3'), 'ABC')])
+    cfg = SimpleNamespace(all_dates=False, max_step_shift_days=30, inflow='p-p', p_res_gap_warn_bar=1)
+    rows = assessment.assess('M.DATA', selected, cfg, 'regimes', 10)['rows']
+    assert [(r['well'], r['status'], r['error']) for r in rows] == [
+        ('1', 'настроена', 0), ('2', 'дебит недостижим', None), ('3', 'нет оценки', None)]
+    assert 'Нет сводки скважины' in rows[-1]['notes']

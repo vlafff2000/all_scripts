@@ -153,13 +153,18 @@ def run_selection(p: Project, body: dict) -> Tuple[selection.Selection, dict, Co
     return sel, cols, cfg, st
 
 
-def selection_view(sel: selection.Selection) -> dict:
+def selection_view(sel: selection.Selection, all_dates: bool = False) -> dict:
     rows = [r.to_dict() for r in sel.rows]
     inc = [r for r in sel.rows if r.include]
     counts = dict(wells_db=len(rows), included=len(inc), no_model=sum(1 for r in sel.rows if r.note == "нет в модели"),
                   all_bad=sum(1 for r in sel.rows if r.note.startswith("все ГДИ забракованы")),
                   old=sum(1 for r in sel.rows if "старше" in r.note), model_only=len(sel.model_only), manual=sel.manual)
-    studies = [x.to_dict() for x in sel.studies]
+    chosen = {(model, gdi.date) for model, gdi in selection.chosen_for_kit(sel, all_dates)}
+    included_wells = {row.well for row in inc}
+    studies = [dict(x.to_dict(), selected=x.use and x.well in included_wells and (x.model, x.date) in chosen)
+               for x in sel.studies]
+    counts["studies_total"] = len(studies)
+    counts["studies_included"] = sum(x["selected"] for x in studies)
     fx = [dict(well=f.wname, date=f.date.strftime("%Y-%m-%d"), status=f.status, new_date=f.new_date.strftime("%Y-%m-%d") if f.new_date else "",
                shift_days=f.shift_days, p_gdi=round(f.p_gdi, 2), p_model=None if f.p_model != f.p_model else round(f.p_model, 2), reason=f.reason)
           for f in sel.date_fixes if f.status in ("fixed", "ambiguous", "none")]
@@ -179,8 +184,6 @@ def save_state(p: Project, folder: str, body: dict, cols: dict) -> None:
 
 def write_kit(p: Project, body: dict, sel: selection.Selection, cfg: Config) -> dict:
     out = str(body.get("out") or "").strip().strip('"')
-    if not out:
-        raise ValueError("Укажите папку для комплекта.")
     conf = {k: v for k, v in (body.get("config") or {}).items() if k in _CONFIG_KEYS}
     from .gdi_adapt.model_phases import deck_path
 
@@ -197,6 +200,13 @@ def write_kit(p: Project, body: dict, sel: selection.Selection, cfg: Config) -> 
         conf["phase_model_file"] = deck_path(str(anchor).strip().strip('"'))
     if results_path and not explicit:
         conf["phase_results_path"] = results_path
+    if not out:
+        from .adapt_loop import model_schedule_folder
+
+        model = conf.get("phase_model_file")
+        if not model or not os.path.isfile(model):
+            raise ValueError("Выберите существующий .data модели для создания комплекта.")
+        out = os.path.join(model_schedule_folder(model), "gdi_kit")
     chosen = selection.chosen_for_kit(sel, bool(conf.get("all_dates")))
     res = kit.write_kit(out, chosen, conf, str(body.get("pvt") or ""))
     p.adapt["kit"] = out
@@ -219,7 +229,7 @@ def check_columns(path: str, sheet: str, cols: dict) -> dict:
     if not os.path.isfile(path):
         raise ValueError("Не нашёл файл «%s»." % path)
     df = selection.read_db(path, sheet)
-    roles, problems = [], []
+    roles, problems, identity = [], [], {}
     for role, title in _ROLE_TITLES.items():
         col = str((cols or {}).get(role) or "")
         item = dict(role=role, title=title, col=col, total=0, valid=0, examples=[])
@@ -233,6 +243,8 @@ def check_columns(path: str, sheet: str, cols: dict) -> dict:
                 s = s.iloc[:, 0]
             item["total"] = int(s.notna().sum())
             parsed = selection._dates(s) if role == "date" else (s if role == "well" else selection._numbers(s))
+            if role in ("well", "date"):
+                identity[role] = parsed
             item["valid"] = int(parsed.notna().sum())
             item["examples"] = [str(x) for x in s.dropna().head(3)]
             if item["valid"] == 0:
@@ -241,7 +253,14 @@ def check_columns(path: str, sheet: str, cols: dict) -> dict:
                 problems.append("В столбце «%s» (%s) разобралось %d из %d значений." % (col, title, item["valid"], item["total"]))
         roles.append(item)
     ok = not any(r["valid"] == 0 for r in roles)
-    return {"ok": ok, "roles": roles, "problems": problems, "rows": int(len(df))}
+    inventory = []
+    if set(identity) == {"well", "date"}:
+        pairs = pd.DataFrame(identity).dropna()
+        pairs["well"] = pairs["well"].map(selection.clean_name)
+        pairs["date"] = pairs["date"].map(lambda value: value.date())
+        counts = pairs[pairs["well"] != ""].groupby("well")["date"].nunique()
+        inventory = [{"well": well, "studies": int(count)} for well, count in counts.items()]
+    return {"ok": ok, "roles": roles, "problems": problems, "rows": int(len(df)), "inventory": inventory}
 
 
 FILES = {"inc": "wpimult_wdfac.inc", "xlsx": "report.xlsx", "csv": "results.csv", "connections": "model_connections.csv"}
@@ -275,5 +294,5 @@ def verification(p: Project, folder: str, body: dict) -> dict:
     rows = verify.build(work, date_orig, expected)
     xlsx = ""
     if rows:
-        xlsx = verify.to_excel(rows, os.path.join(work, "Подтверждение_по_исследованиям.xlsx"))
+        xlsx = verify.to_excel(rows, os.path.join(work, "gdi_verification.xlsx"))
     return {"rows": rows, "summary": verify.summary(rows), "xlsx": xlsx, "workdir": work}

@@ -30,7 +30,11 @@ from .gdi_adapt import export_charts
 from .project import Project
 
 DIST = Path(__file__).resolve().parent / "web" / "dist"
-FOLDER = os.environ.get("SCHEDULE_PXG_PROJECT") or os.path.join(os.path.expanduser("~"), "Скедул_ПХГ", "Объект")
+_legacy_folder = os.path.join(os.path.expanduser("~"), "Скедул_ПХГ", "Объект")
+FOLDER = os.environ.get("SCHEDULE_PXG_PROJECT") or (
+    _legacy_folder if os.path.isfile(os.path.join(_legacy_folder, "project.json"))
+    else os.path.join(os.path.expanduser("~"), "Schedule", "Project")
+)
 
 
 def _err(text: str, code: int = 400) -> JSONResponse:
@@ -1424,7 +1428,7 @@ async def adapt_select(request: Request):
         _p, sel, cols, _cfg = await run_in_threadpool(_adapt_select, body)
     except (ValueError, OSError, KeyError) as e:
         return _err(str(e))
-    return JSONResponse(dict(adapt_view.selection_view(sel), cols=cols))
+    return JSONResponse(dict(adapt_view.selection_view(sel, bool((body.get("config") or {}).get("all_dates"))), cols=cols))
 
 
 async def adapt_kit(request: Request):
@@ -1459,6 +1463,25 @@ async def adapt_recompute(request: Request):
 
 async def adapt_loop_info(request: Request):
     return JSONResponse(await run_in_threadpool(lambda: adapt_loop.info(_project(), FOLDER)))
+
+
+async def adapt_assessment(request: Request):
+    from .gdi_adapt.assessment import assess
+
+    body = await request.json()
+
+    def work():
+        p = _project()
+        sel, _, cfg, _ = adapt_view.run_selection(p, body)
+        model = _clean(body.get("model") or cfg.phase_model_file) or adapt_loop.defaults(p, FOLDER)["model"]
+        if not model or not os.path.isfile(model):
+            raise ValueError("Укажите .data модели для проверки.")
+        return assess(model, sel, cfg, str(body.get("metric") or "dp2"), float(body.get("threshold", 10)))
+
+    try:
+        return JSONResponse(await run_in_threadpool(work))
+    except (ValueError, OSError, KeyError, TypeError) as e:
+        return _err(str(e))
 
 
 async def adapt_loop_start(request: Request):
@@ -1779,6 +1802,7 @@ def build_app() -> Starlette:
         Route("/api/adapt/recompute", adapt_recompute, methods=["POST"]),
         Route("/api/adapt/code", adapt_code),
         Route("/api/adapt/loop", adapt_loop_info),
+        Route("/api/adapt/assessment", adapt_assessment, methods=["POST"]),
         Route("/api/adapt/loop/start", adapt_loop_start, methods=["POST"]),
         Route("/api/adapt/loop/status", adapt_loop_status),
         Route("/api/adapt/loop/excel", adapt_loop_excel),
