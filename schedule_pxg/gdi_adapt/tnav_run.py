@@ -24,7 +24,7 @@ _STEP = re.compile(r'(?:Reading data for step|At step)\s+(\d+)')
 
 
 def find_exe(hint: str = '') -> List[str]:
-    """Найти локальные установки на доступных дисках и в стандартных каталогах."""
+    """Найти установки на локальных дисках и доступных точках монтирования."""
     out, seen = [], set()
 
     def add(path):
@@ -46,18 +46,26 @@ def find_exe(hint: str = '') -> List[str]:
         roots = [chr(65 + i) + ':\\' for i in range(26)
                  if mask & (1 << i) and ctypes.windll.kernel32.GetDriveTypeW(chr(65 + i) + ':\\') == 3]
     else:
-        roots = [p for p in ('/opt', '/usr/local', os.path.expanduser('~')) if os.path.isdir(p)]
+        # Съёмные и дополнительные диски могут быть смонтированы в /mnt, /media,
+        # /run/media или любом другом каталоге. Обходим дерево от корня.
+        roots = ['/']
     skip = {'windows', '$recycle.bin', 'system volume information', 'node_modules', '.git'}
     for root in roots:
         for folder, dirs, files in os.walk(root, onerror=lambda _: None, followlinks=False):
+            if os.name != 'nt' and os.path.abspath(folder) == os.path.abspath(os.sep):
+                dirs[:] = [d for d in dirs if d not in ('proc', 'sys', 'dev')]
             dirs[:] = [d for d in dirs if d.casefold() not in skip
                        and not os.path.islink(os.path.join(folder, d))
                        and not getattr(os.path, 'isjunction', lambda _: False)(os.path.join(folder, d))]
             for name in files:
                 lower = name.casefold()
-                if (lower.startswith('tnavigator') and
-                        (lower.endswith('.exe') if os.name == 'nt' else lower in ('tnavigator', 'tnavigator-con'))):
-                    add(os.path.join(folder, name))
+                if not lower.startswith('tnavigator'):
+                    continue
+                path = os.path.join(folder, name)
+                executable = lower.endswith('.exe') if os.name == 'nt' else (
+                    lower in ('tnavigator', 'tnavigator-con') or ('.so' not in lower and os.access(path, os.X_OK)))
+                if executable:
+                    add(path)
     return out
 
 
