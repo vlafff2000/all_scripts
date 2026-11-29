@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import tempfile
 import threading
 import uuid
 from datetime import datetime
@@ -204,9 +205,42 @@ class GroupedBatch(al.AutoBatch):
 
     def _save_report(self, date, report):
         path = Path(self.workdir) / ('loop_' + date.strftime('%Y-%m-%d') + '.json')
-        tmp = path.with_suffix('.tmp')
-        tmp.write_text(json.dumps(report, ensure_ascii=False), encoding='utf-8')
-        tmp.replace(path)
+        # Разные запуски не должны перезаписывать незавершённый файл предыдущего расчёта.
+        fd, temporary = tempfile.mkstemp(prefix=path.stem + '.', suffix='.tmp', dir=path.parent)
+        tmp = Path(temporary)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+                json.dump(report, stream, ensure_ascii=False)
+        except BaseException:
+            # Неполный файл нельзя принять за сохранённый результат.
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
+
+        waiting = False
+        previous_message = self.state.get('message', '')
+        while True:
+            try:
+                tmp.replace(path)
+                if waiting:
+                    self.state.pop('pending_report', None)
+                    self._push(message=previous_message)
+                return
+            except PermissionError as exc:
+                # На Windows открытый читателем JSON может кратковременно блокировать замену.
+                if not waiting:
+                    waiting = True
+                    self.state['pending_report'] = str(tmp)
+                    self._push(message=f'Ожидание доступа к файлу {path.name}. '
+                                       'Освободите файл, если ожидание продолжается; расчёт продолжится автоматически.')
+                if self.cancel.wait(0.5):
+                    self.state['pending_report'] = str(tmp)
+                    raise al.Cancelled() from exc
+            except OSError as exc:
+                self.state['pending_report'] = str(tmp)
+                raise OSError(f'Не удалось сохранить {path}. Данные последнего прогона сохранены в {tmp}: {exc}') from exc
 
     def run(self):
         self._push(status='running', message='Читаю сохранённые шаги рестарта')
@@ -392,7 +426,11 @@ class GroupedBatch(al.AutoBatch):
                     self._save_report(date, report)
             self._push(status='done', message='Групповые прогоны завершены')
         except al.Cancelled:
-            self._push(status='cancelled', message='Групповой прогон остановлен')
+            pending = self.state.get('pending_report')
+            message = 'Групповой прогон остановлен'
+            if pending:
+                message += f'. Последний отчёт ожидает сохранения и находится в {pending}'
+            self._push(status='cancelled', message=message)
         except Exception as exc:
             self._push(status='failed', stop_reason=str(exc), message='Ошибка группового прогона')
         return self.state
