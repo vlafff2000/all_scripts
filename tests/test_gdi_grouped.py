@@ -121,6 +121,18 @@ def test_group_batch_retries_only_above_threshold(tmp_path, monkeypatch, manual,
     work = tmp_path / 'work'
     batch = grouped.GroupedBatch(str(root / 'BASE.DATA'), str(work), Runner(), studies, cfg,
                                  None, settings, 'full', manual)
+    if refine and not invalid:
+        original_replace = Path.replace
+        attempts = []
+
+        def transient_lock(path, target):
+            attempts.append(path)
+            if len(attempts) <= 2:
+                raise PermissionError('Windows: файл временно занят')
+            return original_replace(path, target)
+
+        monkeypatch.setattr(Path, 'replace', transient_lock)
+        monkeypatch.setattr(batch.cancel, 'wait', lambda delay: False)
     if manual:
         pending = threading.Event()
         batch.on_update = lambda state: pending.set() if state['manual_pending'] else None
@@ -166,3 +178,60 @@ def test_group_batch_retries_only_above_threshold(tmp_path, monkeypatch, manual,
         return
     assert rows[1]['status'] == 'настроена'
     assert [row['iteration'] for row in rows] == [0, 2 if refine else 1]
+
+
+def test_report_waits_for_windows_file_lock_and_keeps_complete_result(tmp_path, monkeypatch):
+    import json
+    import threading
+
+    batch = object.__new__(grouped.GroupedBatch)
+    batch.workdir = str(tmp_path)
+    batch.state = {'message': 'расчёт'}
+    batch.cancel = threading.Event()
+    messages = []
+    batch._push = lambda **kw: (batch.state.update(kw), messages.append(batch.state.get('message')))
+    monkeypatch.setattr(batch.cancel, 'wait', lambda delay: False)
+    old_tmp = tmp_path / 'loop_2014-01-10.tmp'
+    old_tmp.write_text('прежний результат', encoding='utf-8')
+    dest = tmp_path / 'loop_2014-01-10.json'
+    dest.write_text('{"old": true}', encoding='utf-8')
+    original = Path.replace
+    calls = []
+
+    def locked(path, target):
+        calls.append(path)
+        if len(calls) <= 3:
+            assert json.loads(dest.read_text(encoding='utf-8')) == {'old': True}
+            raise PermissionError('Windows: файл занят')
+        return original(path, target)
+
+    monkeypatch.setattr(Path, 'replace', locked)
+    batch._save_report(day(10), {'iterations': [1, 2, 3]})
+    assert len(calls) == 4
+    assert json.loads(dest.read_text(encoding='utf-8')) == {'iterations': [1, 2, 3]}
+    assert old_tmp.read_text(encoding='utf-8') == 'прежний результат'
+    assert any('Ожидание доступа' in message for message in messages)
+    assert batch.state['message'] == 'расчёт'
+    assert 'pending_report' not in batch.state
+
+
+def test_cancel_during_locked_report_preserves_temporary_result(tmp_path, monkeypatch):
+    import json
+    import threading
+
+    batch = object.__new__(grouped.GroupedBatch)
+    batch.workdir = str(tmp_path)
+    batch.state = {'message': 'расчёт'}
+    batch.cancel = threading.Event()
+    batch._push = lambda **kw: batch.state.update(kw)
+    monkeypatch.setattr(batch.cancel, 'wait', lambda delay: True)
+
+    def locked(path, target):
+        raise PermissionError('Windows: файл занят')
+
+    monkeypatch.setattr(Path, 'replace', locked)
+    with pytest.raises(grouped.al.Cancelled):
+        batch._save_report(day(10), {'iterations': [1, 2, 3]})
+    saved = Path(batch.state['pending_report'])
+    assert json.loads(saved.read_text(encoding='utf-8')) == {'iterations': [1, 2, 3]}
+    assert not (tmp_path / 'loop_2014-01-10.json').exists()
