@@ -41,12 +41,18 @@ export function useShared<T>(name: string, value: T, apply: (v: T) => void) {
   }, [name, value])
 }
 
-/** Открыть второе окно: сервер откроет окно приложения; если нечем (сервер без окна), — окно браузера. */
-export async function openSecondWindow(page: string): Promise<void> {
-  const hash = '/' + page
+/** Попросить сервер открыть окно приложения по адресу в его интерфейсе. */
+export async function requestSecondWindow(hash: string): Promise<boolean> {
   try {
     const r = await fetch('/api/second-window', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hash }) })
-    if (r.ok && (await r.json()).opened) return
-  } catch { /* сервер недоступен: пробуем окно браузера */ }
-  window.open(location.pathname + '#' + hash, 'pxg-window-2', 'popup=yes,width=1280,height=860')
+    return r.ok && (await r.json()).opened === true
+  } catch { return false }
+}
+
+/** Открыть второе окно: сервер откроет окно приложения или используем окно браузера. */
+export async function openSecondWindow(page: string): Promise<void> {
+  const hash = '/' + page
+  if (!await requestSecondWindow(hash)) {
+    window.open(location.pathname + '#' + hash, 'pxg-window-2', 'popup=yes,width=1280,height=860')
+  }
 }
