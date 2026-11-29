@@ -353,13 +353,14 @@ class AutoLoop:
         wells = {}
         for w, g in self.gdis.items():
             c = rr.compare_with_gdi(mr[w], g.wbp, g.bhp, self.cfg.ab_q_units)
+            issues = rr.regime_issues(mr[w], c, len(g.q))
             err = c['err_dep_pct'] if self.st.metric == 'regimes' else c['err_dp2_pct']
             ref_m, ref_g = (c['dep_model'], c['dep_gdi']) if self.st.metric == 'regimes' else (c['dp2_model'], c['dp2_gdi'])
-            wells[w] = {'err': _f(err), 'err_dep': _f(c['err_dep_pct']), 'err_dp2': _f(c['err_dp2_pct']), 'p_res_gap': _f(c['p_res_gap']),
+            wells[w] = {'err': _f(err) if not issues else None, 'phase_notes': issues, 'err_dep': _f(c['err_dep_pct']), 'err_dp2': _f(c['err_dp2_pct']), 'p_res_gap': _f(c['p_res_gap']),
                         'dep_model': [_f(x) for x in c['dep_model']], 'dep_gdi': [_f(x) for x in c['dep_gdi']],
                         'dp2_gdi': [_f(x) for x in c['dp2_gdi']], 'dp2_model': [_f(x) for x in c['dp2_model']],
                         'q_model': [_f(r.get('q_model', r['q'])) for r in mr[w]],
-                        'q': [float(x) for x in g.q], 'ab_q_scale': CONVERSION['flow_rate'][self.cfg.ab_q_units], 'e': _f(_log_ratio(ref_m, ref_g)),
+                        'q': [float(x) for x in g.q], 'ab_q_scale': CONVERSION['flow_rate'][self.cfg.ab_q_units], 'e': _f(_log_ratio(ref_m, ref_g)) if not issues else None,
                         'a_model': _f(c['a_model']), 'b_model': _f(c['b_model']), 'a_gdi': _f(g.a), 'b_gdi': _f(g.b),
                         'floor_pct': _f(curve_floor_pct(g.q, c['dp2_gdi']))}
         if k == 0:
@@ -433,6 +434,10 @@ class AutoLoop:
                 its.append(it)
                 for w, m in mults.items():
                     wr = it['wells'][w]
+                    if wr.get('phase_notes'):
+                        self.state.setdefault('skipped', {})[w] = (self.state.get('skipped', {}).get(w, '') + ' Подбор остановлен: ' + ' '.join(wr['phase_notes'])).strip()
+                        done.add(w)
+                        continue
                     if wr['e'] is not None:
                         hist.setdefault(w, []).append((math.log(m['inc']), wr['e']))
                     if wr['err'] is not None:
@@ -470,7 +475,7 @@ class AutoLoop:
                 nxt, fresh = {}, False
                 for w, m in mults.items():
                     if w in done or not hist.get(w) or w not in best:
-                        nxt[w] = m
+                        nxt[w] = dict(best[w]['m']) if w in best else m
                         continue
                     if self._stalled(w, bad, best):                                  # застой: остаёмся на лучшей паре
                         nxt[w] = dict(best[w]['m'], source=f'лучшая пара (итерация {k}): улучшений нет')

@@ -56,7 +56,7 @@ def rsm_for(case, mults):
     out += ['', '1', sep, ' SUMMARY OF RUN BASE', sep, row('TIME', *['WGPR'] * len(wells)), row('DAYS', *['SM3/DAY'] * len(wells)),
             row('', *wells), sep]
     for t in times:
-        out.append(row(t, *[200000.0] * len(wells)))
+        out.append(row(t, *[next((step.q for step in case['steps'] if step.well == w and float((step.end - MODEL_START).days) == t), 200000.0) for w in wells]))
     with open(os.path.join(os.path.dirname(case['data']), 'BASE.RSM'), 'w', encoding='latin-1') as f:
         f.write('\n'.join(out) + '\n')
 

@@ -290,6 +290,26 @@ def model_regimes(series: dict, steps: Sequence[RegimeStep], model_start: dateti
     return out
 
 
+
+def regime_issues(model_rows, result, expected_count):
+    """Проверяет полноту давлений и достигнутые дебиты всех режимов ГДИ."""
+    issues = []
+    if len(model_rows) != expected_count or len(result['dep_model']) != expected_count:
+        issues.append('Получены данные не для всех режимов ГДИ.')
+    for index, value in enumerate(result['dep_model'], 1):
+        if not np.isfinite(value):
+            issues.append(f'Режим {index}: отсутствует модельное давление.')
+    for index, regime in enumerate(model_rows, 1):
+        if 'q_model' not in regime:
+            continue
+        actual, target = regime['q_model'], regime['q']
+        if not np.isfinite(actual):
+            issues.append(f'Режим {index}: задано {target:g}, модельный дебит отсутствует в RSM.')
+        elif abs(actual - target) > 0.05 * abs(target):
+            issues.append(f'Режим {index}: задано {target:g}, получено {actual:g} м³/сут.')
+    return issues
+
+
 def compare_with_gdi(model_rows: List[dict], p_res_gdi, bhp_gdi, ab_q_units: str = '10^3 m3/day') -> dict:
     """Депрессия модели против ГДИ по режимам (порядок режимов тот же): ошибки мер regimes и dp2, разрыв Pпл, A и B модели
     по её собственной кривой dP²(Q)."""
