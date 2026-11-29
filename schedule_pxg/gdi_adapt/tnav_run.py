@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import glob
+import shutil
 import itertools
 import os
 import re
@@ -23,15 +24,40 @@ _STEP = re.compile(r'(?:Reading data for step|At step)\s+(\d+)')
 
 
 def find_exe(hint: str = '') -> List[str]:
-    """Кандидаты исполняемого файла tNavigator (для подсказки в интерфейсе): указанный, переменная TNAV_EXE, типичные каталоги."""
-    out: List[str] = []
-    for c in [hint, os.environ.get('TNAV_EXE', '')]:
-        if c and os.path.isfile(c):
-            out.append(os.path.abspath(c))
-    pats = (['C:/Program Files/*/tNavigator*/tNavigator*.exe', 'C:/RFD/*/tNavigator*.exe', 'D:/*/tNavigator*.exe', 'E:/*/tNavigator*.exe']
-            if os.name == 'nt' else ['/opt/*/tNavigator*', '/opt/tNavigator*/tNavigator-con', os.path.expanduser('~/tNavigator*/tNavigator*')])
-    for p in pats:
-        out += [x for x in sorted(glob.glob(p), reverse=True) if os.path.isfile(x) and x not in out]
+    """Найти локальные установки на доступных дисках и в стандартных каталогах."""
+    out, seen = [], set()
+
+    def add(path):
+        if not path or not os.path.isfile(path):
+            return
+        path = os.path.abspath(path)
+        key = os.path.normcase(os.path.realpath(path))
+        if key not in seen:
+            seen.add(key)
+            out.append(path)
+
+    add(hint)
+    add(os.environ.get('TNAV_EXE', ''))
+    for name in ('tNavigator.exe', 'tNavigator-con', 'tNavigator'):
+        add(shutil.which(name))
+    if os.name == 'nt':
+        import ctypes
+        mask = ctypes.windll.kernel32.GetLogicalDrives()
+        roots = [chr(65 + i) + ':\\' for i in range(26)
+                 if mask & (1 << i) and ctypes.windll.kernel32.GetDriveTypeW(chr(65 + i) + ':\\') == 3]
+    else:
+        roots = [p for p in ('/opt', '/usr/local', os.path.expanduser('~')) if os.path.isdir(p)]
+    skip = {'windows', '$recycle.bin', 'system volume information', 'node_modules', '.git'}
+    for root in roots:
+        for folder, dirs, files in os.walk(root, onerror=lambda _: None, followlinks=False):
+            dirs[:] = [d for d in dirs if d.casefold() not in skip
+                       and not os.path.islink(os.path.join(folder, d))
+                       and not getattr(os.path, 'isjunction', lambda _: False)(os.path.join(folder, d))]
+            for name in files:
+                lower = name.casefold()
+                if (lower.startswith('tnavigator') and
+                        (lower.endswith('.exe') if os.name == 'nt' else lower in ('tnavigator', 'tnavigator-con'))):
+                    add(os.path.join(folder, name))
     return out
 
 
