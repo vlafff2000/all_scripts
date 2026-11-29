@@ -61,22 +61,42 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
       }))
   }, [its, well])
 
-  const curve = useMemo(() => {
+  const curves = useMemo(() => {
     const ref = its[0]?.wells[well]
     if (!ref) return null
-    const qmax = Math.max(...ref.q) / 1000 * 1.15
+    const modelRates = its.flatMap(it => it.wells[well]?.q_model ?? []).filter((q): q is number => q !== null && q > 0)
+    const qmax = Math.max(...ref.q, ...modelRates) / 1000 * 1.15
     const rates = ref.q.filter(q => Number.isFinite(q) && q > 0).map(q => q / 1000)
     const xs = [...new Set([...Array.from({ length: 30 }, (_, i) => (qmax * (i + 1)) / 30), ...rates])].sort((a, b) => a - b)
-    const line = (a: number | null, b: number | null) => (a === null || b === null ? null : xs.map(x => a + b * x))
-    const ser = []
-    const g = line(ref.a_gdi, ref.b_gdi)
-    if (g) ser.push(mkSeries({ name: 'ГДИ (A, B)', slot: 3, x: xs, y: g }))
-    its.forEach((it, i) => {
-      const w = it.wells[well]
-      const y = w && line(w.a_model, w.b_model)
-      if (y) ser.push(mkSeries({ name: it.k === 0 ? 'модель без мультов' : 'итерация ' + it.k, slot: it.k === 0 ? 5 : i - 1, dashed: it.k === 0, x: xs, y }))
+    return [true, false].map(byQ => {
+      const line = (a: number | null, b: number | null, scale = 1000) => {
+        if (a === null || b === null) return null
+        return xs.map(x => {
+          const q = x * 1000 / scale
+          const dp2 = (a + b * q) * q
+          return byQ ? dp2 / x : dp2
+        })
+      }
+      const series = (name: string, slot: number, dashed: boolean, fitted: number[] | null, q: (number | null)[], dp2?: (number | null)[]) => {
+        const model = fitted ? mkSeries({ name, slot, dashed, x: xs, y: fitted }) : null
+        if (!dp2) return model ? [model, indicatorMarkers(model, rates)] : []
+        const x = q.map(v => v !== null && v > 0 ? v / 1000 : null)
+        const y = dp2.map((v, i) => v === null || x[i] == null ? null : byQ ? v / x[i]! : v)
+        if (!y.some(v => v !== null)) return model ? [model] : []
+        const points = mkSeries({ name, slot, kind: 'points', x, y })
+        return model ? [model, { ...points, legend: false }] : [points]
+      }
+      const ser = series('ГДИ', 3, false, line(ref.a_gdi, ref.b_gdi, ref.ab_q_scale), ref.q, ref.dp2_gdi)
+      its.forEach((it, i) => {
+        const w = it.wells[well]
+        if (w) ser.push(...series(it.k === 0 ? 'модель до адаптации' : 'итерация ' + it.k, it.k === 0 ? 5 : i - 1,
+          it.k === 0, line(w.a_model, w.b_model, w.ab_q_scale), w.q_model ?? w.q, w.dp2_model))
+      })
+      const label = byQ ? 'ΔP²/Q' : 'ΔP²'
+      return ser.length ? mkChart(byQ ? 'loop-ip' : 'loop-ip-dp2', 'Индикаторная диаграмма ' + label + ', скв. ' + well,
+        mkAxis('Дебит', 'тыс. м³/сут'), mkAxis(label, byQ ? 'бар²/(тыс. м³/сут)' : 'бар²', 'value', { from_zero: true }),
+        ser) : null
     })
-    return ser.length ? mkChart('loop-ip', 'Индикаторная диаграмма ΔP²/Q, скв. ' + well, mkAxis('Дебит', 'тыс. м³/сут'), mkAxis('ΔP²/Q', 'бар²/(тыс. м³/сут)', 'value', { from_zero: true }), ser.flatMap(line => [line, indicatorMarkers(line, rates)])) : null
   }, [its, well])
 
   const errs = useMemo(() => {
@@ -110,8 +130,9 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
         </div>
         <p className="muted small">Откат записывает wpimult_wdfac_loop.inc выбранной итерации в рабочую папку и обновляет журнал мультов; историю итераций не стирает. Include вставляете в модель вы.</p>
         <Tables scope="adapt-loop-iters" tables={[itTable]} />
+        {Array.from(new Set(its.flatMap(it => it.wells[well]?.phase_notes ?? []))).map(note => <p key={note} className="muted small">{note}</p>)}
         <div className="adapt-charts">
-          {curve && <div><ChartView chart={curve} excludeMode={false} onExclude={() => {}} /></div>}
+          {curves?.map(curve => curve && <div key={curve.id}><ChartView chart={curve} excludeMode={false} onExclude={() => {}} /></div>)}
           {errs && <div><ChartView chart={errs} excludeMode={false} onExclude={() => {}} /></div>}
         </div>
       </>}

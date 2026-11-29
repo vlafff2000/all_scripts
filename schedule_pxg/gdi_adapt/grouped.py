@@ -258,6 +258,7 @@ class GroupedBatch(al.AutoBatch):
                         report['skipped'][g.wname] = str(exc)
                 active = {date: group for date, group in active.items() if group}
                 proposed, fixed = {}, {}
+                measured, tried, damping = {}, {}, {}
                 end = next((date for _, date in sorted(steps, key=lambda step: step[1]) if date > restart_date), None)
                 for k in range(self.st.max_iter + 1):
                     if not active:
@@ -291,7 +292,11 @@ class GroupedBatch(al.AutoBatch):
                             complete = complete and not rate_notes
                             row = dict(err=err if complete else None, err_dp2=al._f(result['err_dp2_pct']),
                                        err_dep=al._f(result['err_dep_pct']), p_res_gap=al._f(result['p_res_gap']),
-                                       q=list(map(float, g.q)), dep_model=[al._f(v) for v in result['dep_model']],
+                                       q=list(map(float, g.q)), ab_q_scale=al.CONVERSION['flow_rate'][self.cfg.ab_q_units],
+                                       dep_model=[al._f(v) for v in result['dep_model']],
+                                       dp2_gdi=[al._f(v) for v in result['dp2_gdi']],
+                                       dp2_model=[al._f(v) for v in result['dp2_model']],
+                                       q_model=[al._f(regime.get('q_model', q)) for q, regime in zip(g.q, model_rows[g.wname])],
                                        dep_gdi=[al._f(v) for v in result['dep_gdi']], a_gdi=al._f(g.a), b_gdi=al._f(g.b),
                                        a_model=al._f(result['a_model']), b_model=al._f(result['b_model']), phase_notes=rate_notes,
                                        p_res_gdi=[al._f(v) for v in g.wbp], bhp_gdi=[al._f(v) for v in g.bhp],
@@ -301,6 +306,7 @@ class GroupedBatch(al.AutoBatch):
                             current = proposed.get(key, {'inc': 1.0, 'd': None, 'source': 'текущая модель'})
                             if k:
                                 iteration['mults'][g.wname] = current
+                                tried.setdefault(key, set()).add(al.pair_key(current))
                             snapshot = None
                             snapshot_error = None
                             try:
@@ -328,15 +334,29 @@ class GroupedBatch(al.AutoBatch):
                                 if not complete:
                                     report['skipped'][g.wname] = ' '.join(rate_notes) or 'Нет давления на всех режимах ГДИ.'
                                 continue
+                            if k and row['a_model'] is not None and row['b_model'] is not None and err is not None:
+                                previous = measured.get(key)
+                                score = (not complete, err)
+                                if previous is None or score < previous[0]:
+                                    measured[key] = (score, current, row)
+                                    damping[key] = 1.0
+                                else:
+                                    damping[key] *= 0.5
                             try:
-                                if snapshot_error is not None:
-                                    raise snapshot_error
-                                fit = al.adapt_well(g, snapshot, self.pvt, self.cfg)
-                                (lo, hi), _ = self.cfg.bounds_for(g.wname)
-                                if not math.isfinite(fit.pi_mult) or not math.isfinite(fit.d):
-                                    raise ValueError('Формула не вернула конечные WPIMULT и DFAC.')
-                                total = max(lo, min(hi, current['inc'] * fit.pi_mult))
-                                pair = {'inc': total, 'd': fit.d, 'source': 'подбор по формуле'}
+                                if key in measured:
+                                    _, best_pair, best_row = measured[key]
+                                    pair = al.indicator_correction(best_pair, best_row, self.st, self.cfg.bounds_for(g.wname),
+                                                                   damping[key])
+                                    pair['source'] = 'уточнение WPIMULT и DFAC по кривой модели'
+                                else:
+                                    if snapshot_error is not None:
+                                        raise snapshot_error
+                                    fit = al.adapt_well(g, snapshot, self.pvt, self.cfg)
+                                    (lo, hi), _ = self.cfg.bounds_for(g.wname)
+                                    if not math.isfinite(fit.pi_mult) or not math.isfinite(fit.d):
+                                        raise ValueError('Формула не вернула конечные WPIMULT и DFAC.')
+                                    total = max(lo, min(hi, current['inc'] * fit.pi_mult))
+                                    pair = {'inc': total, 'd': fit.d, 'source': 'подбор по формуле'}
                             except PhaseMismatch as exc:
                                 report['skipped'][g.wname] = str(exc)
                                 continue
@@ -348,6 +368,11 @@ class GroupedBatch(al.AutoBatch):
                                 pair = {'inc': max(lo, min(hi, current['inc'])),
                                         'd': max(lo_d, min(hi_d, current.get('d') or 0.0)),
                                         'source': 'нужна оценка инженера'}
+                            if not self.manual and al.pair_key(pair) in tried.get(key, ()):
+                                report['skipped'][g.wname] = 'Новая пара WPIMULT и DFAC в заданных границах не найдена.'
+                                if key in measured:
+                                    fixed[key] = measured[key][1]
+                                continue
                             next_pairs[key] = pair
                             next_active.setdefault(date, []).append(g)
                         report['iterations'].append(iteration)
