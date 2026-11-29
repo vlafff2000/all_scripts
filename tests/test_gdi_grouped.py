@@ -67,8 +67,8 @@ def test_group_uses_relative_increments_for_repeated_well(tmp_path):
     assert 'W1\t3.00000000e+00' in text and 'W1\t4.00000000e+00' in text
 
 
-@pytest.mark.parametrize('manual', [False, True])
-def test_group_batch_retries_only_above_threshold(tmp_path, monkeypatch, manual):
+@pytest.mark.parametrize(('manual', 'refine'), [(False, False), (True, False), (False, True)])
+def test_group_batch_retries_only_above_threshold(tmp_path, monkeypatch, manual, refine):
     import json
     import threading
 
@@ -77,7 +77,7 @@ def test_group_batch_retries_only_above_threshold(tmp_path, monkeypatch, manual)
     meta = root / 'RESULTS' / 'BASE' / 'outsol_ts_maps.meta'
     meta.parent.mkdir(parents=True)
     meta.write_text('[timesteps]\n2014-01-01 = 5\n2014-01-30 = 20\n')
-    settings = LoopSettings(work_min=60, max_iter=1)
+    settings = LoopSettings(work_min=60, max_iter=2 if refine else 1, threshold_pct=2 if refine else 10)
     studies = [study(10, 'W1', 111), study(14, 'W2', 222)]
     for item in studies:
         item.wbp, item.bhp, item.a, item.b = [100], [90], 1, 1
@@ -104,12 +104,15 @@ def test_group_batch_retries_only_above_threshold(tmp_path, monkeypatch, manual)
     monkeypatch.setattr(grouped.rr, 'snapshot_with_fallback', lambda *args: object())
     monkeypatch.setattr(grouped, 'assess_snapshot', lambda *args: ['диагностика'])
     monkeypatch.setattr(grouped.al, 'adapt_well', lambda *args: SimpleNamespace(pi_mult=2, d=3))
-    monkeypatch.setattr(grouped.rr, 'model_regimes', lambda series, steps, model_start: {
-        steps[0].well: [{'t': 1, 'err': 5 if steps[0].well == 'W1' or series > 1 else 25}],
-    })
+    def model_regimes(series, steps, model_start):
+        well = steps[0].well
+        errors = [25, 5.5, 1.5] if refine else [25, 5]
+        return {well: [{'t': 1, 'err': errors[-1] if well == 'W1' else errors[series - 1]}]}
+
+    monkeypatch.setattr(grouped.rr, 'model_regimes', model_regimes)
     monkeypatch.setattr(grouped.rr, 'compare_with_gdi', lambda model, *args: dict(
         err_dp2_pct=model[0]['err'], err_dep_pct=1, p_res_gap=0, dep_model=[1],
-        dep_gdi=[1], a_model=1, b_model=1))
+        dep_gdi=[1], dp2_gdi=[1900], dp2_model=[2000], a_model=1.1 if refine else 1, b_model=0.8 if refine else 1))
     cfg = SimpleNamespace(max_step_shift_days=30, ab_q_units='10^3 m3/day',
                           bounds_for=lambda well: ((0.1, 10), (0, 10)))
     work = tmp_path / 'work'
@@ -132,15 +135,19 @@ def test_group_batch_retries_only_above_threshold(tmp_path, monkeypatch, manual)
     else:
         batch.run()
     assert batch.state['status'] == 'done', batch.state['stop_reason']
-    assert [call[0] for call in calls] == [5, 5]
+    assert [call[0] for call in calls] == [5] * (3 if refine else 2)
     assert set(calls[0][1]) == {day(10), day(14)} and set(calls[1][1]) == {day(14)}
     assert '111.0' not in calls[1][2] and '30 JAN' not in calls[1][2]
     report = json.loads((work / 'loop_2014-01-14.json').read_text())
-    assert report['iterations'][1]['wells']['W2']['err'] == 5
+    assert report['iterations'][1]['wells']['W2']['err'] == (5.5 if refine else 5)
+    if refine:
+        assert report['iterations'][2]['mults']['W2']['inc'] == pytest.approx(2.2)
+        assert report['iterations'][2]['mults']['W2']['d'] == pytest.approx(3.75)
+        assert report['iterations'][2]['wells']['W2']['err'] == 1.5
     assert report['iterations'][1]['mults']['W2']['inc'] == (4 if manual else 2)
 
     from schedule_pxg.gdi_adapt.verify import build
 
     rows = build(str(work))
     assert [row['status'] for row in rows] == ['настроена', 'настроена']
-    assert [row['iteration'] for row in rows] == [0, 1]
+    assert [row['iteration'] for row in rows] == [0, 2 if refine else 1]

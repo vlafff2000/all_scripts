@@ -452,7 +452,8 @@ export interface LoopOpts {
 export interface LoopWell {
   err: number | null; err_dep: number | null; err_dp2: number | null; p_res_gap: number | null; e: number | null
   dep_model: (number | null)[]; dep_gdi: (number | null)[]; q: number[]; a_model: number | null; b_model: number | null; a_gdi: number | null; b_gdi: number | null
-  snapshot_error?: string; phase_notes?: string[]
+  dp2_gdi?: (number | null)[]; dp2_model?: (number | null)[]; q_model?: (number | null)[]
+  ab_q_scale?: number; snapshot_error?: string; phase_notes?: string[]
 }
 export interface LoopMult { inc: number; d: number | null; source?: string; problems?: string[] }
 export interface LoopIter { k: number; label: string; mults: Record<string, LoopMult>; wells: Record<string, LoopWell>; at: string }

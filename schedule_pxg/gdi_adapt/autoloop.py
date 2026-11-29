@@ -2,8 +2,7 @@
 
 Одна итерация - один прогон модели (рестарт с шага перед датой ГДИ) на копии: режимы ГДИ заданы WCONHIST, на дату стоят текущие
 ИТОГОВЫЕ мульты от базовой модели. Итерация 0 - без мультов: из неё снимок скважины (его читает обычная адаптация ГДМ) и стартовая
-ошибка. Итерация 1 - мульты по формуле ГДМ. Дальше мульт скважины уточняется по ИЗМЕРЕННОЙ в модели депрессии (метод секущих по
-логарифму отношения депрессий модели и ГДИ, шаг ограничен), D-фактор остаётся от подбора ГДМ. Скважина, уложившаяся в порог, замораживается
+ошибка. Итерация 1 - мульты по формуле ГДМ. Дальше WPIMULT и DFAC уточняются по измеренным коэффициентам A и B, с запасным шагом секущей по депрессии. Скважина, уложившаяся в порог, замораживается
 (её мульты остаются в следующих прогонах). Остановка: все в пороге, лимит итераций, нет улучшения, кнопка «Остановить».
 Каждая итерация пишется в loop.json (мульты, ошибки, депрессии, файл RSM): откат на любую итерацию и журнал мультов (MultJournal).
 Решение за инженером: порог и мера задаются на скважину, результат цикла - подсказка, любой мульт можно задать вручную.
@@ -27,7 +26,7 @@ from . import depression as dpm
 from . import regime_run as rr
 from .adapt import adapt_well
 from .errors import AdaptError, PhaseMismatch
-from .gdi import GDI
+from .gdi import CONVERSION, GDI
 from .mults import MultJournal
 from .rsm import parse_rsm
 
@@ -171,11 +170,13 @@ def next_mult(hist: List[tuple], limit: float, bounds: tuple) -> tuple:
     return cand, not any(abs(cand - h[0]) < 1e-3 for h in hist)
 
 
-def next_d(d: Optional[float], b_model: Optional[float], b_gdi: Optional[float], limit: float, bounds: tuple) -> tuple:
+def next_d(d: Optional[float], b_model: Optional[float], b_gdi: Optional[float], limit: float, bounds: tuple, tolerance: float = 0.1) -> tuple:
     """Следующий D-фактор по коэффициентам B (ΔP² = A·Q + B·Q²) модели и ГДИ: B примерно пропорционален D, поэтому D умножается на
-    B_ГДИ / B_модели (не более чем в limit раз за шаг, в границах скважины). Возвращает (D, изменился ли заметно: больше 10 %)."""
+    B_ГДИ / B_модели (не более чем в limit раз за шаг, в границах скважины). Возвращает (D, изменился ли с учётом допуска)."""
     lo, hi = bounds
     if d is None or not np.isfinite(d) or b_model is None or b_gdi is None or not np.isfinite(b_model) or not np.isfinite(b_gdi):
+        return d, False
+    if d == 0 and b_gdi <= 0:
         return d, False
     base = d if d > 0 else hi * 0.05
     if b_gdi <= 0:
@@ -185,7 +186,31 @@ def next_d(d: Optional[float], b_model: Optional[float], b_gdi: Optional[float],
     else:
         factor = float(np.clip(b_gdi / b_model, 1.0 / limit, limit))
     new = float(np.clip(base * factor, lo, hi))
-    return new, abs(math.log(new / d)) > 0.1 if d > 0 and new > 0 else new != d
+    return new, abs(math.log(new / d)) > tolerance if d > 0 and new > 0 else new != d
+
+
+def indicator_correction(pair, row, settings, bounds, damping=1.0, initial_d=None):
+    """Уточнение по измеренной ΔP²/Q = A + B·Q. A ~ 1/WPIMULT, B ~ DFAC."""
+    a_model, a_gdi = row.get('a_model'), row.get('a_gdi')
+    (lo, hi), d_bounds = bounds
+    inc = pair['inc']
+    if a_model is not None and a_gdi is not None and a_model > 0 and a_gdi > 0:
+        change = float(np.clip(math.log(a_model / a_gdi), -math.log(settings.step_limit), math.log(settings.step_limit)))
+        inc = float(np.clip(inc * math.exp(damping * change), lo, hi))
+    d = pair.get('d')
+    if settings.tune_d:
+        base = initial_d if d is None else d
+        target, moved = next_d(base, row.get('b_model'), row.get('b_gdi'), settings.step_limit, d_bounds, tolerance=1e-5)
+        if moved:
+            d = base + damping * (target - base)
+            d = float(np.clip(d, *d_bounds))
+    return dict(pair, inc=inc, d=d)
+
+
+def pair_key(pair):
+    """Точность записи мультов в расписание."""
+    d = pair.get('d')
+    return format(pair['inc'], '.8g'), None if d is None else format(d, '.8e')
 
 
 def _start_d(snap) -> Optional[float]:
@@ -215,7 +240,6 @@ class AutoLoop:
                       'stop_reason': '', 'started': 0.0,
                       'thresholds': {w: self.st.thr(w) for w in self.gdis}, 'metric': self.st.metric, 'noise_tol_pct': self.st.noise_tol_pct}
         self.snapshots: dict = dict(snapshots or {})
-        self.preset = bool(snapshots)            # снимки уже есть (комплект): базовый прогон не нужен, экономим один запуск на дату
         self.tag = tag
         self.phase_cells = None
         if getattr(pvt, 'source', None):
@@ -281,16 +305,18 @@ class AutoLoop:
         mr = rr.model_regimes(series, case['steps'], msd)
         wells = {}
         for w, g in self.gdis.items():
-            c = rr.compare_with_gdi(mr[w], g.wbp, g.bhp)
+            c = rr.compare_with_gdi(mr[w], g.wbp, g.bhp, self.cfg.ab_q_units)
             err = c['err_dep_pct'] if self.st.metric == 'regimes' else c['err_dp2_pct']
             ref_m, ref_g = (c['dep_model'], c['dep_gdi']) if self.st.metric == 'regimes' else (c['dp2_model'], c['dp2_gdi'])
             wells[w] = {'err': _f(err), 'err_dep': _f(c['err_dep_pct']), 'err_dp2': _f(c['err_dp2_pct']), 'p_res_gap': _f(c['p_res_gap']),
                         'dep_model': [_f(x) for x in c['dep_model']], 'dep_gdi': [_f(x) for x in c['dep_gdi']],
-                        'q': [float(x) for x in g.q], 'e': _f(_log_ratio(ref_m, ref_g)),
+                        'dp2_gdi': [_f(x) for x in c['dp2_gdi']], 'dp2_model': [_f(x) for x in c['dp2_model']],
+                        'q_model': [_f(r.get('q_model', r['q'])) for r in mr[w]],
+                        'q': [float(x) for x in g.q], 'ab_q_scale': CONVERSION['flow_rate'][self.cfg.ab_q_units], 'e': _f(_log_ratio(ref_m, ref_g)),
                         'a_model': _f(c['a_model']), 'b_model': _f(c['b_model']), 'a_gdi': _f(g.a), 'b_gdi': _f(g.b),
                         'floor_pct': _f(curve_floor_pct(g.q, c['dp2_gdi']))}
         if k == 0:
-            for w in self.gdis:
+            for w in self.gdis.keys() - self.snapshots.keys():
                 try:
                     self.snapshots[w] = rr.snapshot_with_fallback(series, w, t0, [r['t'] for r in mr.get(w, [])])
                 except ValueError as e:
@@ -335,7 +361,7 @@ class AutoLoop:
     # ---------- цикл ----------
     def run(self) -> dict:
         self.state['started'] = time.time()
-        self._push(status='running', message='итерация 1: мульты по формуле' if self.preset else 'итерация 0: базовый прогон без мультов')
+        self._push(status='running', message='итерация 0: базовый прогон без мультов')
         its: List[dict] = self.state['iterations']
         hist: Dict[str, List[tuple]] = {}
         done: set = set()
@@ -343,9 +369,8 @@ class AutoLoop:
         damp: Dict[str, float] = {}                                  # доверительный шаг: после неудачи вдвое меньше
         bad: Dict[str, int] = {}                                     # подряд итераций без улучшения лучшей ошибки
         try:
-            if not self.preset:
-                its.append(self._iteration(0, None, 'базовый (без мультов)'))
-                self._push()
+            its.append(self._iteration(0, None, 'базовый (без мультов)'))
+            self._push()
             mults = self._initial_mults()
             for w, m in mults.items():
                 hist.setdefault(w, [])
@@ -378,7 +403,9 @@ class AutoLoop:
                         done.add(w)
                 self._push()
                 if all(w in done for w in mults):
-                    self._push(status='done', stop_reason='все скважины в пределах порога', message='готово')
+                    reached = all(w in best and best[w]['err'] <= self.st.thr(w) for w in mults)
+                    reason = 'все скважины в пределах порога' if reached else 'завершено с учётом точности ГДИ или ограничений модели'
+                    self._push(status='done', stop_reason=reason, message='готово')
                     break
                 live = [w for w in mults if w not in done]
                 if live and all(self._stalled(w, bad, best) for w in live):
@@ -403,29 +430,22 @@ class AutoLoop:
                         continue
                     mb, wr, g = best[w]['m'], best[w]['wr'], damp.get(w, 1.0)
                     if best[w].get('k') == 1:                                                # старт по формуле: пробуем осторожно
-                        g = min(g, math.log(self.st.first_step) / math.log(self.st.step_limit))               # шаг всегда от лучшей точки, не от последней
-                    d_new = mb.get('d')
+                        g *= min(1.0, math.log(self.st.first_step) / math.log(self.st.step_limit))               # шаг всегда от лучшей точки, не от последней
                     h = [x for x in hist[w] if x is not best[w]['pt']] + ([best[w]['pt']] if best[w]['pt'] else [])
-                    if self.st.tune_d and wr.get('b_gdi') is not None:                          # D (кривизна) и мульт (наклон) меняются в одном прогоне
-                        d_cur = mb.get('d') if mb.get('d') is not None else _start_d(self.snapshots.get(w))
-                        d_c, moved = next_d(d_cur, wr.get('b_model'), wr.get('b_gdi'), self.st.step_limit, self.cfg.bounds_for(w)[1])
-                        if moved and d_cur and d_cur > 0:
-                            d_new = d_cur * math.exp(g * math.log(d_c / d_cur))
-                            fresh = True
-                            h = h[-1:]                                            # D изменил кривую: старые точки по мульту не сравнимы
-                        else:
-                            d_new = mb.get('d')
-                    if h:
-                        lm_c, new = next_mult(h, self.st.step_limit, self._bounds(w))
-                        lm = h[-1][0] + g * (lm_c - h[-1][0])
-                    else:
-                        lm, new = math.log(mb['inc']), False
+                    tried = {pair_key(it['mults'][w]) for it in its if w in it['mults']}
+                    candidate = indicator_correction(mb, wr, self.st, self.cfg.bounds_for(w), g,
+                                                     _start_d(self.snapshots.get(w)))
+                    if candidate.get('d') != mb.get('d'):
+                        h = h[-1:]
+                    if h and (pair_key(candidate) in tried or (self.st.metric == 'regimes' and candidate.get('d') == mb.get('d'))):
+                        lm_c, _ = next_mult(h, self.st.step_limit, self._bounds(w))
+                        candidate['inc'] = math.exp(h[-1][0] + g * (lm_c - h[-1][0]))
                     hist[w] = h
-                    fresh = fresh or new
-                    nxt[w] = dict(mb, inc=math.exp(lm), source=f'уточнено по прогону (итерация {k}, шаг от лучшей пары ×{g:g})')
-                    if d_new is not None and d_new != mb.get('d'):
-                        nxt[w]['d'] = d_new
-                        nxt[w]['source'] = f'мульт и D-фактор уточнены (итерация {k}, шаг от лучшей пары ×{g:g})'
+                    if pair_key(candidate) not in tried:
+                        fresh = True
+                        nxt[w] = dict(candidate, source=f'уточнено по прогону (итерация {k}, шаг ×{g:g})')
+                    else:
+                        nxt[w] = mb
                 if not fresh:
                     self._push(status='done', stop_reason='нечего пробовать', message='остановлено: мульты упёрлись в границы, новых значений нет')
                     break

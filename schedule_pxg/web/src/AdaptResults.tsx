@@ -97,7 +97,6 @@ export default function AdaptResults({ kit, config }: { kit: string; config: Par
   const [sort, setSort] = useState<{ k: Key; dir: 1 | -1 }>({ k: 'well', dir: 1 })
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
-  const [yMode, setYMode] = useState<'dp2' | 'dp2q'>('dp2q')
   const [tPer, setTPer] = useState<Period>(PERIOD0)
   const [hMetric, setHMetric] = useState<Metric>('pi')
   const [hPer, setHPer] = useState<Period>(PERIOD0)
@@ -145,21 +144,19 @@ export default function AdaptResults({ kit, config }: { kit: string; config: Par
   const dfac = useMemo(() => cur ? trendChart({ id: 'adapt-dfac', title: 'Динамика WDFAC по датам ГДИ, скв. ' + cur.well, rows: wellDatesT, get: r => r.d, name: 'WDFAC', yLabel: 'WDFAC (D-фактор)', unit: '' }) : null, [wellDatesT, cur])
   const dep = useMemo(() => cur ? trendChart({ id: 'adapt-dep', title: 'Депрессия Pпл − Pзаб по датам ГДИ, скв. ' + cur.well, rows: wellDatesT, get: r => r.dep_qmax, name: 'Pпл − Pзаб', yLabel: 'Депрессия Pпл − Pзаб (режим макс. дебита)', unit: 'бар' }) : null, [wellDatesT, cur])
 
-  const curve = useMemo(() => {
-    if (!cur) return null
-    const byQ = yMode === 'dp2q'
+  const curves = useMemo(() => cur ? [true, false].map(byQ => {
     // ΔP²/Q: где Q=0 или нет данных, точка пропускается; ось X - Q в обоих режимах
     const yv = (xs: (number | null)[], ys: (number | null)[]) => byQ ? ys.map((y, i) => { const x = xs[i]; return y === null || x === null || x === 0 ? null : y / x }) : ys
     const model = [
       mkSeries({ name: 'модель до', slot: 5, dashed: true, x: cur.curve_q, y: yv(cur.curve_q, cur.curve_before) }),
       mkSeries({ name: 'модель после', slot: 0, x: cur.curve_q, y: yv(cur.curve_q, cur.curve_after) }),
     ]
-    return mkChart('adapt-ip', 'Индикаторная кривая, скв. ' + cur.well + ' от ' + cur.date, mkAxis('Дебит', 'тыс. м³/сут'),
+    return mkChart(byQ ? 'adapt-ip' : 'adapt-ip-dp2', 'Индикаторная диаграмма ' + (byQ ? 'ΔP²/Q' : 'ΔP²') + ', скв. ' + cur.well + ' от ' + cur.date, mkAxis('Дебит', 'тыс. м³/сут'),
       byQ ? mkAxis('ΔP² / Q', 'бар²/(тыс. м³/сут)', 'value', { from_zero: true }) : mkAxis('ΔP² = Pпл² − Pз²', 'бар²', 'value', { from_zero: true }), [
         mkSeries({ name: 'ГДИ', kind: 'points', slot: 3, x: cur.q_gdi, y: yv(cur.q_gdi, cur.dp2_gdi) }),
         ...model.flatMap(line => [line, indicatorMarkers(line, cur.q_gdi)]),
       ])
-  }, [cur, yMode])
+  }) : [], [cur])
   const hist = useMemo(() => {
     const m = METRIC[hMetric], hr = rangeOf(hPer, anchor)
     // по каждой скважине - её самое свежее исследование в периоде
@@ -240,12 +237,10 @@ export default function AdaptResults({ kit, config }: { kit: string; config: Par
         </div>}
         {stepInfo && <p className="muted small" style={{ margin: '4px 0 8px' }}>{stepInfo}</p>}
         {cur && <div className="row adapt-pick">
-          <label>Ось Y индикаторной<select value={yMode} onChange={e => setYMode(e.target.value as 'dp2' | 'dp2q')}>
-            <option value="dp2">ΔP²</option><option value="dp2q">ΔP²/Q</option></select></label>
           <PeriodSel value={tPer} onChange={setTPer} anchor={anchor} />
         </div>}
         <div className="adapt-charts">
-          {curve && <div><ChartView chart={curve} excludeMode={false} onExclude={() => {}} /></div>}
+          {curves.map(curve => <div key={curve.id}><ChartView chart={curve} excludeMode={false} onExclude={() => {}} /></div>)}
           {dyn && <div><ChartView chart={dyn} excludeMode={false} onExclude={() => {}} /></div>}
           {dfac && <div><ChartView chart={dfac} excludeMode={false} onExclude={() => {}} /></div>}
           {dep && <div><ChartView chart={dep} excludeMode={false} onExclude={() => {}} /></div>}
