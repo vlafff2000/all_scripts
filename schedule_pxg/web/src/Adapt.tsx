@@ -200,7 +200,7 @@ export default function Adapt() {
         <AdaptTableWindow data={{ kind: 'studies', rows: sel.studies, busy }} onAction={tableAction} />
         {sel.model_only.length > 0 && <p className="muted small">В модели есть, а исследований нет: {sel.model_only.slice(0, 60).join(', ')}{sel.model_only.length > 60 ? ' …' : ''}</p>}
       </AdaptStep>}
-      <AdaptStep title="5. Оценка текущей настройки модели" help="ГДМ читает исходный RSM и сравнивает отклик текущей модели с ГДИ. Проверьте ошибки и причины пропуска, затем отметьте скважины для настройки.">
+      <AdaptStep title="5. Оценка текущей настройки модели" help="ГДМ читает сохранённую сводку расчёта. Проверка при дебитах ГДИ требует векторов по соединениям. Если сохранены только скважинные векторы, выберите «Депрессия при дебите модели».">
         <AdaptAssessment request={req} available={!!sel?.counts.included} excluded={overrides} toggle={toggle} />
       </AdaptStep>
       <AdaptStep title="6. Запуск и результаты автоцикла" help="Проверьте пути к модели и tNavigator. Здесь видны ход расчёта, результаты и итоговый include с мультами.">

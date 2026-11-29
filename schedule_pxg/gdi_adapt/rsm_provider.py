@@ -1,52 +1,159 @@
-"""Чтение снимков напрямую из исходной сводки RSM модели."""
-from datetime import timedelta
+"""Снимки выбранного расчёта из исходной текстовой или бинарной сводки."""
+from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
 from .case_build import _read, model_start
 from .errors import ModelDataError
 from .regime_run import snapshot_from_rsm
-from .rsm import parse_rsm
+from .rsm import parse_rsm, value_at
+
+WELL = ('WBHP', 'WBP', 'WGPR')
+CONNECTION = ('CEKH', 'CTFAC', 'CDFAC', 'CDRD', 'CGPR')
+OPTIONAL = ('CPR', 'CWPR', 'COPR')
+VECTORS = (*WELL, *CONNECTION, *OPTIONAL)
+
+
+def _rsm_file(deck, anchor, run):
+    """В каталоге запуска встречаются result.RSM и <модель>.RSM, рядом — только одноимённая модели сводка."""
+    locations = []
+    if anchor:
+        locations.append((anchor.parent, (anchor.stem, deck.stem, 'result')))
+    locations.append((run, (deck.stem, 'result')))
+    locations.extend((folder, (deck.stem,)) for folder in (deck.parent / 'RESULTS', deck.parent))
+    for folder, stems in locations:
+        if not folder.is_dir():
+            continue
+        files = [p for p in folder.iterdir() if p.is_file() and p.suffix.casefold() == '.rsm']
+        for stem in stems:
+            matches = [p for p in files if p.stem.casefold() == stem.casefold()]
+            if len(matches) == 1:
+                return matches[0]
+    return None
+
+
+def _binary_series(spec_path, summary_path, origin, wells, *, connections):
+    """Потоково читаем PARAMS, сохраняя только векторы нужных скважин в единицах модели METRIC."""
+    from tnav_results.ecl import iter_blocks, read_all
+
+    spec = {block.keyword: values for block, values in read_all(
+        spec_path, ('KEYWORDS', 'WGNAMES', 'NAMES', 'NUMS', 'UNITS', 'STARTDAT', 'DIMENS'))}
+    keys = spec['KEYWORDS']
+    ix_time = keys.index('TIME')
+    units = spec.get('UNITS', ())
+    time_unit = units[ix_time].strip().upper()
+    if time_unit not in ('DAY', 'DAYS', 'HOUR', 'HOURS'):
+        raise ValueError('SMSPEC: неизвестная единица TIME (%s).' % time_unit)
+    time_scale = 1 / 24 if time_unit.startswith('HOUR') else 1
+    start = list(spec['STARTDAT'])
+    offset = (datetime(start[2], start[1], start[0], *(start[3:5])) - origin).total_seconds() / 86400
+    dims = spec.get('DIMENS', ())[1:4]
+    numbers = spec.get('NUMS', ())
+    names = spec.get('WGNAMES') or spec.get('NAMES') or ()
+    columns = {}
+    for i, (vector, name, unit) in enumerate(zip(keys, names, units)):
+        if not name or name.startswith(':+:') or (wells is not None and name not in wells):
+            continue
+        unit = unit.strip().upper()
+        if vector in ('WBHP', 'WBP', 'CPR', 'CDRD') and unit not in ('BAR', 'BARS', 'BARA', 'BARSA', 'BAR(SA)'):
+            continue
+        if vector in ('WGPR', 'CGPR', 'CWPR', 'COPR') and unit not in ('SM3/DAY', 'SM3/D', 'M3/DAY', 'M3/D'):
+            continue
+        key = (vector, name)
+        if vector not in WELL:
+            if not connections or vector not in (*CONNECTION, *OPTIONAL) or len(dims) != 3 or i >= len(numbers):
+                continue
+            nx, ny, nz = dims
+            if not (min(dims) > 0 and 1 <= numbers[i] <= nx * ny * nz):
+                continue
+            z, xy = divmod(numbers[i] - 1, nx * ny)
+            y, x = divmod(xy, nx)
+            key += (f'{x+1} {y+1} {z+1}',)
+        columns[key] = i
+    if not columns:
+        return {}
+    indices = list(columns.values())
+    rows = {}
+    with open(summary_path, 'rb') as stream:
+        for _, values in iter_blocks(stream, lambda block: block.keyword == 'PARAMS'):
+            if values is not None and len(values) == len(keys) and np.isfinite(values[ix_time]):
+                rows[offset + time_scale * values[ix_time]] = np.take(values, indices)
+    if not rows:
+        return {}
+    times = np.array(sorted(rows))
+    values = np.stack([rows[t] for t in times], axis=1)
+    return {key: (times, row) for key, row in zip(columns, values)}
 
 
 class RsmProvider:
     live = False
 
-    def __init__(self, model, max_shift_days):
-        from schedule_pxg.results import find_files
+    def __init__(self, model, max_shift_days, wells=None, history=False):
+        from schedule_pxg.results import deck_results_folder, find_files, _child_directory
 
         self.model = str(model)
         self.origin = model_start(_read(self.model)[0])
         self.max_shift_days = float(max_shift_days)
+        self.history = history
+        self.wells = set(wells) if wells is not None else None
+        deck = Path(model)
+        expected = Path(deck_results_folder(model))
+        output = _child_directory(str(deck.parent), 'RESULTS')
+        run = _child_directory(output, deck.stem) if output else ''
         files = find_files(self.model)
-        anchor = files.get('SMSPEC') or files.get('EGRID') or next(iter(files.values()), '')
-        if not anchor:
-            raise ValueError('Не найдены результаты выбранной модели. Проверьте папку RESULTS.')
-        anchor = Path(anchor)
-        matches = [p for p in anchor.parent.iterdir() if p.is_file() and p.suffix.upper() == '.RSM'
-                   and p.stem.casefold() == anchor.stem.casefold()]
-        if len(matches) != 1:
-            raise ValueError('Для автоматического чтения нужен RSM выбранного расчёта рядом с его результатами: %s. '
-                             'В RSM требуются WBHP, WBP, WGPR и векторы соединений CEKH, CTFAC, CDFAC, CDRD, CGPR.' % anchor.parent)
-        self.path = str(matches[0])
-        self.series = parse_rsm(self.path, ['WBHP', 'WBP', 'WGPR', 'CEKH', 'CTFAC', 'CDFAC', 'CDRD', 'CGPR', 'CPR', 'CWPR', 'COPR'])
+        binary = next((found for found in (files, find_files(str(Path(output) / (deck.stem + '.SMSPEC'))) if output else {},
+                                           find_files(str(deck.with_suffix('.SMSPEC'))))
+                       if {'SMSPEC', 'UNSMRY'} <= found.keys()), None)
+        anchor = files.get('SMSPEC') or next(iter(files.values()), '')
+        self._rsm = _rsm_file(deck, Path(anchor) if anchor else None, Path(run) if run else expected)
+        self._binary = (binary['SMSPEC'], binary['UNSMRY']) if binary else None
+        if not self._binary and not self._rsm:
+            raise ValueError(f'Для {deck.name} не найдены сводки RSM или пара SMSPEC/UNSMRY. '
+                             f'Проверена папка расчёта {expected} и одноимённые сводки рядом с моделью.')
+        self._loaded = {}
 
-    def __call__(self, gdi):
-        key = ('WBP', gdi.wname)
-        if key not in self.series:
-            raise ModelDataError('В RSM нет WBP скважины %s.' % gdi.wname)
+    def _series(self, source):
+        if source not in self._loaded:
+            try:
+                if source == 'SMSPEC/UNSMRY':
+                    data = _binary_series(*self._binary, self.origin, self.wells, connections=not self.history)
+                else:
+                    data = parse_rsm(str(self._rsm), WELL if self.history else VECTORS, self.wells)
+                self._loaded[source] = (data, '')
+            except (OSError, ValueError, KeyError, IndexError, OverflowError) as exc:
+                self._loaded[source] = ({}, f'ошибка чтения сводки ({exc})')
+        return self._loaded[source]
+
+    def _snapshot(self, series, gdi):
+        well = gdi.wname
+        required = WELL if self.history else (*WELL, *CONNECTION)
+        present = {key[0] for key in series if key[1] == well}
+        missing = [name for name in required if name not in present]
+        if missing:
+            message = 'нет ' + ', '.join(missing)
+            if not self.history and set(WELL) <= present:
+                message += ' по соединениям. Можно выбрать «Депрессия при дебите модели»'
+            raise ModelDataError(message)
+
         desired = (gdi.date - self.origin).total_seconds() / 86400
-        times = np.asarray(self.series[key][0], dtype=float)
+        times = series[('WBP', well)][0]
         candidates = sorted((float(t) for t in times if np.isfinite(t) and abs(t - desired) <= self.max_shift_days),
                             key=lambda t: (abs(t - desired), t < desired))
         for t in candidates:
             try:
-                snapshot = snapshot_from_rsm(self.series, gdi.wname, t)
-                fields = (snapshot.cbp, snapshot.cdrd, snapshot.cgpr, snapshot.cdfac, snapshot.cekh,
-                          snapshot.ctfac, snapshot.wbp, snapshot.wgpr, snapshot.wbhp)
-                if not all(np.isfinite(x).all() for x in fields):
-                    continue
+                if self.history:
+                    wbhp, wbp, wgpr = (value_at(series[(key, well)], t) for key in WELL)
+                    if not all(np.isfinite((wbhp, wbp, wgpr))) or wgpr <= 0 or not 0 < wbhp < wbp:
+                        continue
+                    snapshot = SimpleNamespace(wbp=wbp, wbhp=wbhp, wgpr=wgpr)
+                else:
+                    snapshot = snapshot_from_rsm(series, well, t)
+                    fields = (snapshot.cbp, snapshot.cdrd, snapshot.cgpr, snapshot.cdfac, snapshot.cekh,
+                              snapshot.ctfac, snapshot.wbp, snapshot.wgpr, snapshot.wbhp)
+                    if not all(np.isfinite(x).all() for x in fields):
+                        continue
                 snapshot.shift_days = t - desired
                 snapshot.substituted = abs(t - desired) > 1e-6
                 snapshot.t_date = (self.origin + timedelta(days=t)).strftime('%d.%m.%Y')
@@ -54,6 +161,20 @@ class RsmProvider:
                 return snapshot
             except (ValueError, KeyError, IndexError, OverflowError):
                 continue
-        raise ModelDataError('Для скважины %s нет пригодного шага в RSM в пределах %.0f суток. '
-                             'Нужны значения WBHP, WBP, WGPR, CEKH, CTFAC, CDFAC, CDRD и CGPR по соединениям.' %
-                             (gdi.wname, self.max_shift_days))
+        raise ModelDataError(f'нет пригодного шага в пределах {self.max_shift_days:g} суток')
+
+    def __call__(self, gdi):
+        errors = []
+        for source, path in (('SMSPEC/UNSMRY', self._binary), ('RSM', self._rsm)):
+            if not path:
+                continue
+            data, error = self._series(source)
+            if not error:
+                try:
+                    snapshot = self._snapshot(data, gdi)
+                    snapshot.source = source
+                    return snapshot
+                except ModelDataError as exc:
+                    error = str(exc)
+            errors.append(f'{source}: {error}')
+        raise ModelDataError(f'Скважина {gdi.wname}. ' + ' · '.join(errors) + '.')

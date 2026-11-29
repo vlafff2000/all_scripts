@@ -1467,13 +1467,17 @@ async def adapt_loop_info(request: Request):
 
 async def adapt_assessment(request: Request):
     from .gdi_adapt.assessment import assess
+    from .gdi_adapt.model_phases import deck_path
 
     body = await request.json()
 
     def work():
         p = _project()
         sel, _, cfg, _ = adapt_view.run_selection(p, body)
-        model = _clean(body.get("model") or cfg.phase_model_file) or adapt_loop.defaults(p, FOLDER)["model"]
+        model = _clean(body.get("model") or cfg.phase_model_file)
+        if not model:
+            scenario = (p.results or {}).get(str(body.get("scenario") or ""))
+            model = deck_path(scenario) if scenario else adapt_loop.defaults(p, FOLDER)["model"]
         if not model or not os.path.isfile(model):
             raise ValueError("Укажите .data модели для проверки.")
         return assess(model, sel, cfg, str(body.get("metric") or "dp2"), float(body.get("threshold", 10)))
