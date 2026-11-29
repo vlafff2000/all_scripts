@@ -47,14 +47,14 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
       rows.map(r => {
         const m = r.best?.mults[r.w]
         return [r.w, r.base, r.best ? r.best.k : null, m ? m.inc : null, r.err, m?.d === null || m?.d === undefined ? '—' : m.d.toExponential(2), thr(r.w),
-          r.best ? (r.best.wells[r.w].p_res_gap ?? null) : null, r.err === null ? 'нет данных' : r.err <= thr(r.w) ? 'в пределах порога' : 'выше порога']
+          r.best ? (r.best.wells[r.w].p_res_gap ?? null) : null, r.err === null ? (st.skipped?.[r.w] || 'нет достоверной оценки') : r.err <= thr(r.w) ? 'в пределах порога' : 'выше порога']
       }), 'Цвет подсказка: порог и меру задаёт инженер, решение по скважине за ним.', styles)
   }, [rows, st])
 
   const itTable = useMemo<Table | null>(() => {
     if (!well || !its.length) return null
     return tableOf('adapt-loop-iters', 'Итерации, скв. ' + well,
-      [['Итерация', 'number', 0], ['WPIMULT (итого)', 'number', 4], ['D-фактор', 'text'], ['Ошибка, %', 'number', 1], ['Ошибка по dP², %', 'number', 1], ['Pпл модели − ГДИ, бар', 'number', 1], ['Источник', 'text']],
+      [['Итерация', 'number', 0], ['WPIMULT (итого)', 'number', 4], ['D-фактор', 'text'], ['Ошибка, %', 'number', 1], ['Ошибка dP² по доступным точкам, %', 'number', 1], ['Pпл модели − ГДИ, бар', 'number', 1], ['Источник', 'text']],
       its.map(it => {
         const w = it.wells[well], m = it.mults[well]
         return [it.k, m ? m.inc : null, m?.d === null || m?.d === undefined ? '—' : m.d.toExponential(2), w?.err ?? null, w?.err_dp2 ?? null, w?.p_res_gap ?? null, m?.source || (it.k === 0 ? 'без мультов' : '')]
@@ -119,7 +119,7 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
         <div className="tile"><b>{fmt(sum.before)} → {fmt(sum.after)}</b><span>медианная ошибка, % (до → после)</span></div>
         <div className="tile"><b>{sum.runs}</b><span>прогонов модели · {fmt(sum.sec / 60, 0)} мин последний</span></div>
       </div>
-      {sum.none > 0 && <p className="muted small">Без мультов осталось скважин: {sum.none} (см. причины выше).</p>}
+      {sum.none > 0 && <p className="muted small">Без подтверждённого результата: {sum.none} (см. причины выше).</p>}
       <Tables scope="adapt-loop" tables={[overview]} onRow={(_t, i) => setWell(rows[i].w)} />
       {itTable && <>
         <h3>Скважина {well}</h3>

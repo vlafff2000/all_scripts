@@ -284,12 +284,8 @@ class GroupedBatch(al.AutoBatch):
                             key = (date, g.wname)
                             result = rr.compare_with_gdi(model_rows[g.wname], g.wbp, g.bhp, self.cfg.ab_q_units)
                             err = al._f(result['err_dp2_pct'] if self.st.metric == 'dp2' else result['err_dep_pct'])
-                            complete = all(math.isfinite(float(v)) for v in result['dep_model'])
-                            rate_notes = [f'Режим {index}: задано {regime["q"]:g}, получено {regime["q_model"]:g} м³/сут.'
-                                          for index, regime in enumerate(model_rows[g.wname], 1)
-                                          if 'q_model' in regime and (not math.isfinite(regime['q_model'])
-                                              or abs(regime['q_model'] - regime['q']) > 0.05 * regime['q'])]
-                            complete = complete and not rate_notes
+                            rate_notes = rr.regime_issues(model_rows[g.wname], result, len(g.q))
+                            complete = not rate_notes
                             row = dict(err=err if complete else None, err_dp2=al._f(result['err_dp2_pct']),
                                        err_dep=al._f(result['err_dep_pct']), p_res_gap=al._f(result['p_res_gap']),
                                        q=list(map(float, g.q)), ab_q_scale=al.CONVERSION['flow_rate'][self.cfg.ab_q_units],
@@ -330,11 +326,17 @@ class GroupedBatch(al.AutoBatch):
                                     fixed[key] = current
                                 report['skipped'].pop(g.wname, None)
                                 continue
+                            if k and not complete:
+                                reason = 'Подбор остановлен: ' + ' '.join(rate_notes)
+                                report['skipped'][g.wname] = reason
+                                if key in measured:
+                                    fixed[key] = measured[key][1]
+                                continue
                             if k == self.st.max_iter:
                                 if not complete:
                                     report['skipped'][g.wname] = ' '.join(rate_notes) or 'Нет давления на всех режимах ГДИ.'
                                 continue
-                            if k and row['a_model'] is not None and row['b_model'] is not None and err is not None:
+                            if k and complete and row['a_model'] is not None and row['b_model'] is not None and err is not None:
                                 if complete:
                                     observations.setdefault(key, []).append((current, row))
                                 previous = measured.get(key)
