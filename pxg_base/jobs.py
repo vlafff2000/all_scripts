@@ -28,7 +28,7 @@ def runs_dir() -> Path:
 
 def export_dir() -> Path:
     """Общая папка «выгрузки»: последние файлы всех модулей в одном месте.
-    Порядок: PXG_EXPORT_DIR, затем подпапка «выгрузки» выбранного проекта (pxg_core/workspace.py), иначе ./выгрузки.
+    Порядок: PXG_EXPORT_DIR, затем exports выбранного проекта (pxg_core/workspace.py), иначе ./exports.
     Историю запусков по-прежнему хранит runs_dir()."""
     if os.environ.get("PXG_EXPORT_DIR"):
         return Path(os.environ["PXG_EXPORT_DIR"]).resolve()
