@@ -207,6 +207,53 @@ def indicator_correction(pair, row, settings, bounds, damping=1.0, initial_d=Non
     return dict(pair, inc=inc, d=d)
 
 
+
+def response_correction(pair, row, history, settings, bounds, damping=1.0, initial_d=None):
+    """Учитывает измеренное изменение A и B при изменении пары мультов.
+
+    До накопления двух независимых изменений используется исходная оценка.
+    В логарифмических координатах локальная матрица чувствительности учитывает
+    перекрёстное влияние WPIMULT и DFAC на оба коэффициента кривой.
+    """
+    fallback = indicator_correction(pair, row, settings, bounds, damping, initial_d)
+    if not settings.tune_d:
+        return fallback
+
+    def vector(mult, result):
+        values = (mult.get('inc'), mult.get('d'), result.get('a_model'), result.get('b_model'))
+        if any(v is None or not np.isfinite(v) or v <= 0 for v in values):
+            return None
+        return np.log(np.asarray(values, dtype=float))
+
+    base = vector(pair, row)
+    targets = (row.get('a_gdi'), row.get('b_gdi'))
+    if base is None or any(v is None or not np.isfinite(v) or v <= 0 for v in targets):
+        return fallback
+    differences = []
+    for old_pair, old_row in history:
+        old = vector(old_pair, old_row)
+        if old is not None and np.linalg.norm(old[:2] - base[:2]) > 1e-5:
+            differences.append(old - base)
+    if len(differences) < 2:
+        return fallback
+    delta = np.asarray(differences)
+    design = delta[:, :2]
+    if np.linalg.matrix_rank(design, tol=1e-4) < 2 or np.linalg.cond(design) > 100:
+        return fallback
+    jacobian, *_ = np.linalg.lstsq(design, delta[:, 2:], rcond=None)
+    jacobian = jacobian.T
+    if np.linalg.cond(jacobian) > 100:
+        return fallback
+    step = np.linalg.solve(jacobian, np.log(np.asarray(targets)) - base[2:])
+    if not np.isfinite(step).all():
+        return fallback
+    limit = math.log(settings.step_limit)
+    step = np.clip(step * damping, -limit, limit)
+    (lo, hi), (d_lo, d_hi) = bounds
+    return dict(pair, inc=float(np.clip(pair['inc'] * math.exp(step[0]), lo, hi)),
+                d=float(np.clip(pair['d'] * math.exp(step[1]), d_lo, d_hi)))
+
+
 def pair_key(pair):
     """Точность записи мультов в расписание."""
     d = pair.get('d')
@@ -433,8 +480,10 @@ class AutoLoop:
                         g *= min(1.0, math.log(self.st.first_step) / math.log(self.st.step_limit))               # шаг всегда от лучшей точки, не от последней
                     h = [x for x in hist[w] if x is not best[w]['pt']] + ([best[w]['pt']] if best[w]['pt'] else [])
                     tried = {pair_key(it['mults'][w]) for it in its if w in it['mults']}
-                    candidate = indicator_correction(mb, wr, self.st, self.cfg.bounds_for(w), g,
-                                                     _start_d(self.snapshots.get(w)))
+                    observations = [(it['mults'][w], it['wells'][w]) for it in its
+                                    if w in it['mults'] and w in it['wells'] and it['wells'][w].get('err') is not None]
+                    candidate = response_correction(mb, wr, observations, self.st, self.cfg.bounds_for(w), g,
+                                                    _start_d(self.snapshots.get(w)))
                     if candidate.get('d') != mb.get('d'):
                         h = h[-1:]
                     if h and (pair_key(candidate) in tried or (self.st.metric == 'regimes' and candidate.get('d') == mb.get('d'))):

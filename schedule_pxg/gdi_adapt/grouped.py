@@ -258,7 +258,7 @@ class GroupedBatch(al.AutoBatch):
                         report['skipped'][g.wname] = str(exc)
                 active = {date: group for date, group in active.items() if group}
                 proposed, fixed = {}, {}
-                measured, tried, damping = {}, {}, {}
+                measured, tried, damping, observations = {}, {}, {}, {}
                 end = next((date for _, date in sorted(steps, key=lambda step: step[1]) if date > restart_date), None)
                 for k in range(self.st.max_iter + 1):
                     if not active:
@@ -335,6 +335,8 @@ class GroupedBatch(al.AutoBatch):
                                     report['skipped'][g.wname] = ' '.join(rate_notes) or 'Нет давления на всех режимах ГДИ.'
                                 continue
                             if k and row['a_model'] is not None and row['b_model'] is not None and err is not None:
+                                if complete:
+                                    observations.setdefault(key, []).append((current, row))
                                 previous = measured.get(key)
                                 score = (not complete, err)
                                 if previous is None or score < previous[0]:
@@ -345,8 +347,8 @@ class GroupedBatch(al.AutoBatch):
                             try:
                                 if key in measured:
                                     _, best_pair, best_row = measured[key]
-                                    pair = al.indicator_correction(best_pair, best_row, self.st, self.cfg.bounds_for(g.wname),
-                                                                   damping[key])
+                                    pair = al.response_correction(best_pair, best_row, observations.get(key, []), self.st,
+                                                                  self.cfg.bounds_for(g.wname), damping[key])
                                     pair['source'] = 'уточнение WPIMULT и DFAC по кривой модели'
                                 else:
                                     if snapshot_error is not None:
