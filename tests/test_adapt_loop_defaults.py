@@ -127,9 +127,18 @@ def test_excel_exports_all_dates_and_live_charts(tmp_path, monkeypatch):
     assert response.status_code == 200
     wb = load_workbook(io.BytesIO(response.content))
     assert wb['Все итерации'].max_row == 5
-    assert wb['Ошибка по итерациям']._charts
-    assert wb['Индикаторная по итерациям']._charts
-    assert wb['Ошибка по итерациям'].data_validations.dataValidation[0].formula1 == 'LoopStudies'
+    dashboard = wb['Обзор']
+    assert len(dashboard._charts) == 3
+    assert any(v.formula1 == 'LoopIterations' for v in dashboard.data_validations.dataValidation)
+    assert dashboard['A6'].value.startswith('=IFERROR')
+    assert dashboard['A7'].value.startswith('=IFERROR')
+    assert 'MATCH(Обзор!$B$3' in wb['Расчёт графиков']['E2'].value
+    import zipfile
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        vml = archive.read('xl/drawings/vmlDrawing1.vml').decode()
+        assert 'ObjectType="Drop"' in vml and 'ObjectType="Spin"' in vml
+        assert vml.count('Обзор!$H$1') == 2
+        assert '[0]!' not in vml
     assert len(wb['Выбор']['A']) == 2
 
 
