@@ -34,7 +34,7 @@ def test_defaults_auto_and_saved_wins():
         p = SimpleNamespace(adapt={'scenario': 's'}, results={'s': os.path.join(root, 'RESULTS', 'BASE', 'BASE.UNRST')})
         a = adapt_loop.defaults(p, os.path.join(d, 'project'))
         assert a['model'].endswith('BASE.DATA')
-        assert a['workdir'] == os.path.join(d, 'project', 'adapt_work')     # по умолчанию внутри папки проекта
+        assert a['workdir'] == os.path.join(root, 'Schedule', 'BASE', 'gdi_runs')
         assert a['work_exists'] is False and a['free_gb'] and a['free_gb'] > 0
         p.adapt = {'scenario': 's', 'tnav': {'model': 'Z:/my.data', 'workdir': 'Z:/w', 'exe': 'Z:/t.exe'}}
         b = adapt_loop.defaults(p, d)
@@ -131,3 +131,26 @@ def test_excel_exports_all_dates_and_live_charts(tmp_path, monkeypatch):
     assert wb['Индикаторная по итерациям']._charts
     assert wb['Ошибка по итерациям'].data_validations.dataValidation[0].formula1 == 'LoopStudies'
     assert len(wb['Выбор']['A']) == 2
+
+
+def test_restart_copy_refreshes_same_size_after_test_run(tmp_path):
+    from schedule_pxg.gdi_adapt import case_build
+
+    src = tmp_path / 'model'
+    work = src / 'Schedule' / 'BASE' / 'gdi_runs'
+    original = src / 'RESULTS' / 'BASE'
+    original.mkdir(parents=True)
+    restart = original / 'result.UNRST'
+    restart.write_bytes(b'base')
+    meta = original / 'outsol_ts_maps.meta'
+    meta.write_text('[timesteps]\n2025-01-01 = 3\n2025-03-01 = 7\n')
+    assert case_build.last_saved_restart(str(src), 'BASE.DATA')[0] == 7
+    case_build.ensure_results(str(src), str(work), min_free_gb=0, data_name='BASE.DATA')
+    copy = work / 'RESULTS' / 'BASE' / restart.name
+    copy.write_bytes(b'test')
+    os.utime(copy, ns=(copy.stat().st_atime_ns, restart.stat().st_mtime_ns + 1_000_000_000))
+    case_build.ensure_results(str(src), str(work), min_free_gb=0, data_name='BASE.DATA')
+    assert copy.read_bytes() == restart.read_bytes() == b'base'
+    calls = []
+    case_build.ensure_results(str(src), str(work), progress=lambda *args: calls.append(args), min_free_gb=0, data_name='BASE.DATA')
+    assert not calls

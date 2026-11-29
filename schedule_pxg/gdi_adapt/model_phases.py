@@ -282,7 +282,7 @@ class ModelCells:
             self.grid = CellModel(read_egrid(str(files['.EGRID'])))
             self.perforations = read_perforations(str(deck))
             if '.INIT' in files and not self.grid.grid.lgr and not self.grid.coarse:
-                for name, values in read_init(str(files['.INIT']), ('PVTNUM', 'SGCR', 'SWCR', 'PORV')).items():
+                for name, values in read_init(str(files['.INIT']), ('PVTNUM', 'SGCR', 'SWCR', 'PORV', 'PORO', 'PERMX', 'PERMY', 'PERMZ')).items():
                     parts = self.grid.to_units(values, name)
                     if len(parts) == 1:
                         self._static[name] = parts[0]
@@ -307,7 +307,7 @@ class ModelCells:
             return [], f'Ближайший куб {step.date:%d.%m.%Y} вне допустимого сдвига {max_days:g} сут.'
         if self._cubes is None or self._cubes[0] != step:
             cubes = {}
-            for key in ('SGAS', 'SWAT', 'SOIL', 'PRESSURE'):
+            for key in ('SGAS', 'SWAT', 'SOIL', 'PRESSURE', 'KRG', 'KRGAS'):
                 values = read_restart_keyword(str(self.restart), step, key)
                 if values is not None:
                     parts = self.grid.to_units(values, key)
@@ -423,6 +423,19 @@ def assess_snapshot(snap, pvt) -> list[str]:
         notes.append('Обнаружен переток газа: часть соединений принимает газ.')
     if cells and all('SGCR' in row and 'SGAS' in row and row['SGAS'] <= row['SGCR'] for row in cells):
         notes.append('Во всех прочитанных ячейках Sg не превышает SGCR из INIT. Проверьте подвижность газа.')
+    for key, label, unit in (('PORV', 'поровый объём', ' м³'), ('PORO', 'пористость', ''),
+                             ('PERMX', 'проницаемость X', ' мД'), ('PERMY', 'проницаемость Y', ' мД'),
+                             ('PERMZ', 'проницаемость Z', ' мД')):
+        values = [row[key] for row in cells if key in row]
+        if values and len(values) == len(cells):
+            count = sum(value <= 0 for value in values)
+            suffix = f', неположительных ячеек {count} из {len(values)}' if count else ''
+            notes.append(f'Вскрытые ячейки, {label}: {min(values):.3g}–{max(values):.3g}{unit}{suffix}.')
+    krg = [row.get('KRG', row.get('KRGAS')) for row in cells]
+    if krg and all(value is not None for value in krg):
+        notes.append(f'Относительная проницаемость газа во вскрытых ячейках: {min(krg):.3g}–{max(krg):.3g}.')
+        if max(krg) <= 0 and notes and 'неполные' not in notes[0]:
+            raise PhaseMismatch(notes[0] + ' ОФП газа равна нулю во всех прочитанных открытых ячейках.')
     water = getattr(snap, 'cwpr', None)
     oil = getattr(snap, 'copr', None)
     pressure = snap.cbp

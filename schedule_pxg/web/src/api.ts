@@ -262,13 +262,13 @@ export interface AdaptRow {
 /** Исследование ГДИ: заключение программы и решение инженера (manual: null - не трогали, true - взять, false - не брать). */
 export interface AdaptStudy {
   well: string; model: string; date: string; key: string; status: string; reasons: string; warnings: string; n_regimes: number
-  a: number | null; b: number | null; auto: boolean; manual: boolean | null; use: boolean
+  a: number | null; b: number | null; auto: boolean; manual: boolean | null; use: boolean; selected: boolean
 }
 /** Проверка даты ГДИ по давлению: fixed - дата исправлена, ambiguous - подходящих дат несколько, none - подходящей даты в окне нет. */
 export interface AdaptDateFix { well: string; date: string; status: string; new_date: string; shift_days: number; p_gdi: number; p_model: number | null; reason: string }
 export interface AdaptSelection {
   rows: AdaptRow[]; model_only: string[]; notes: string[]; cols: Record<string, string>; studies: AdaptStudy[]; date_fixes?: AdaptDateFix[]
-  counts: { wells_db: number; included: number; no_model: number; all_bad: number; old: number; model_only: number; manual: number; date_fixed?: number }
+  counts: { wells_db: number; included: number; no_model: number; all_bad: number; old: number; model_only: number; manual: number; studies_total: number; studies_included: number; date_fixed?: number }
 }
 export interface AdaptRequest {
   db: string; sheet?: string; cols?: Record<string, string>; settings: Partial<AdaptSettings>; config: Partial<AdaptConfig>
@@ -276,6 +276,11 @@ export interface AdaptRequest {
 }
 export const getAdapt = () => call<AdaptState>('/api/adapt')
 export const getAdaptColumns = (path: string, sheet = '') => call<AdaptColumns>('/api/adapt/columns?' + new URLSearchParams({ path, sheet }))
+export interface AdaptAssessmentResult {
+  model: string; rows: { well: string; model_well: string; date: string; step: string; status: string; error: number | null; threshold: number; notes: string[] }[]
+}
+export const adaptAssessment = (body: AdaptRequest, metric: string, threshold: number) =>
+  call<AdaptAssessmentResult>('/api/adapt/assessment', post({ ...body, metric, threshold }))
 export const adaptSelect = (b: AdaptRequest) => call<AdaptSelection>('/api/adapt/select', post(b))
 /** Подтверждение по исследованию ГДИ: прогнано ли на модели и настроилась ли скважина. */
 export interface AdaptVerifyRow {
@@ -315,7 +320,7 @@ export interface AdaptRun { dir: string; name: string; has_snapshots: boolean; h
 export const adaptRecompute = (kit: string, snapshots: string, config: Partial<AdaptConfig>, source: 'snapshots' | 'model' = 'snapshots') => call<AdaptView>('/api/adapt/recompute', post({ kit, snapshots, config, source }))
 export const adaptRuns = (kit: string) => call<{ runs: AdaptRun[] }>('/api/adapt/runs?' + new URLSearchParams({ kit }))
 export const adaptRun = (dir: string) => call<AdaptView>('/api/adapt/run?' + new URLSearchParams({ dir }))
-export interface AdaptColCheck { ok: boolean; rows: number; problems: string[]; roles: { role: string; title: string; col: string; total: number; valid: number; examples: string[] }[] }
+export interface AdaptColCheck { ok: boolean; rows: number; inventory: { well: string; studies: number }[]; problems: string[]; roles: { role: string; title: string; col: string; total: number; valid: number; examples: string[] }[] }
 export const adaptCheckColumns = (b: { db: string; sheet?: string; cols: Record<string, string> }) => call<AdaptColCheck>('/api/adapt/columns/check', post(b))
 export const adaptCode = (kit: string) => call<{ code: string; path: string }>('/api/adapt/code?' + new URLSearchParams({ kit }))
 export const adaptFileUrl = (dir: string, kind: 'inc' | 'xlsx' | 'csv' | 'connections') => '/api/adapt/file?' + new URLSearchParams({ dir, kind })
@@ -450,7 +455,8 @@ export interface LoopWell {
 }
 export interface LoopMult { inc: number; d: number | null; source?: string; problems?: string[] }
 export interface LoopIter { k: number; label: string; mults: Record<string, LoopMult>; wells: Record<string, LoopWell>; at: string }
-export interface LoopState {
+interface RestartStatus { source_restart?: { step: number; date: string }; work_restart?: { step: number; date: string } }
+export interface LoopState extends RestartStatus {
   id: string; status: 'idle' | 'running' | 'done' | 'failed' | 'cancelled'; message: string; stop_reason: string; date: string; wells: string[]
   iterations: LoopIter[]; thresholds: Record<string, number>; metric: string; skipped?: Record<string, string>; skipped_dates?: string[]
   job: { status: string; step: number; seconds: number; error: string; log_tail: string } | null
@@ -461,7 +467,7 @@ export const getLoopInfo = () => call<LoopInfo>('/api/adapt/loop')
 export const startLoop = (b: AdaptRequest, loop: Partial<LoopOpts>) => call<{ id: string }>('/api/adapt/loop/start', post({ ...b, loop }))
 export interface BatchDate { date: string; wells: string[]; status: 'queued' | 'running' | 'done' | 'accepted' | 'skipped' | 'failed'; runs: number; message?: string
   results: Record<string, { err: number | null; inc: number; d: number | null; k: number; source: string }> }
-export interface BatchState { id: string; status: LoopState['status']; message: string; stop_reason: string; dates: BatchDate[] }
+export interface BatchState extends RestartStatus { id: string; status: LoopState['status']; message: string; stop_reason: string; dates: BatchDate[] }
 export const getLoopStatus = (id: string, date = '') => call<LoopState & Partial<BatchState>>('/api/adapt/loop/status?' + new URLSearchParams(date ? { id, date } : { id }))
 export const stopLoop = (id: string) => call<{ ok: boolean }>('/api/adapt/loop/stop', post({ id }))
 export const loopInclude = (id: string, k: number, out: string, date = '') => call<{ path: string; wells: number }>('/api/adapt/loop/include', post({ id, k, out, date }))
