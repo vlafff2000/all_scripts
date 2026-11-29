@@ -5,6 +5,7 @@ import json
 import math
 import os
 import threading
+import uuid
 from datetime import datetime
 from collections import defaultdict
 from pathlib import Path
@@ -65,11 +66,12 @@ def _history(model):
     return events
 
 
-def build_case(model, work, by_day, mults, settings, fixed=None, end_date=None):
+def build_case(model, work, by_day, mults, settings, fixed=None, end_date=None, history=None):
     dates = sorted(by_day)
     if not dates:
         raise ValueError('В прогоне нет исследований.')
-    history = _history(model)
+    if history is None:
+        history = _history(model)
     first = min([dates[0], *(key[0] for key in (fixed or {}))])
     all_wells = sorted({g.wname for studies in by_day.values() for g in studies})
     case = cb.build_case(model, work, first, {}, wells=all_wells, name='grouped',
@@ -79,6 +81,9 @@ def build_case(model, work, by_day, mults, settings, fixed=None, end_date=None):
     steps = {}
     now = None
     totals = {}
+    history_lines = list(history.get(None, []))
+    source_days = iter(sorted(day for day in history if day is not None))
+    next_day = next(source_days, None)
     fixed = fixed or {}
     changes = defaultdict(dict)
     for (date, well), pair in {**fixed, **mults}.items():
@@ -104,17 +109,16 @@ def build_case(model, work, by_day, mults, settings, fixed=None, end_date=None):
             chunks.append('\n'.join(at + original + (_keywords(date, pairs, False) if pairs else [])))
             now = date
             continue
-        hist = list(history.get(None, []))
-        for day, lines in sorted((day, lines) for day, lines in history.items() if day is not None):
-            if day <= date:
-                hist.extend(lines)
+        while next_day is not None and next_day <= date:
+            history_lines.extend(history[next_day])
+            next_day = next(source_days, None)
         rates = {g.wname: g.q for g in by_day[date]}
         if len(rates) != len(by_day[date]):
             raise cb.CaseError('Повтор исследования одной скважины на ту же дату в группе.')
         # На дату ГДИ сначала применяем события исходного расписания, затем тестовые режимы.
         text, results, _ = rr.build_test_schedule('', date, rates, step_days=settings.step_days,
                                                   extra_lines=original + (_keywords(date, pairs, False) if pairs else []),
-                                                  prior_text='\n'.join(hist), work_min=settings.work_min,
+                                                  prior_text='\n'.join(history_lines), work_min=settings.work_min,
                                                   rest_min=settings.rest_min, work_steps=settings.work_steps)
         schedule = text.splitlines()
         calendar = scan_dates(schedule)
@@ -151,7 +155,7 @@ class GroupedBatch(al.AutoBatch):
     def __init__(self, model, workdir, runner, studies, cfg, pvt, settings, mode, manual):
         super().__init__(model, workdir, runner, studies, cfg, pvt, settings)
         self.studies, self.mode, self.manual = studies, mode, manual
-        self.state['mode'] = mode
+        self.state.update(mode=mode, run_id=uuid.uuid4().hex)
         self.state['manual_pending'] = []
         self._answers = None
         self._ready = threading.Event()
@@ -198,10 +202,7 @@ class GroupedBatch(al.AutoBatch):
         self.state['manual_pending'] = []
         return {(datetime.strptime(date, '%Y-%m-%d'), well): pair for (date, well), pair in values.items()}
 
-    def _store(self, date, iteration, report, item):
-        iteration['at'] = datetime.now().isoformat(timespec='seconds')
-        report['iterations'].append(iteration)
-        item['runs'] = len(report['iterations'])
+    def _save_report(self, date, report):
         path = Path(self.workdir) / ('loop_' + date.strftime('%Y-%m-%d') + '.json')
         tmp = path.with_suffix('.tmp')
         tmp.write_text(json.dumps(report, ensure_ascii=False), encoding='utf-8')
@@ -220,6 +221,17 @@ class GroupedBatch(al.AutoBatch):
             steps = cb.restart_steps_from_meta(meta[0])
             groups = intervals(self.studies, steps, self.mode)
             cells = ModelCells(self.model_data)
+            history = _history(self.model_data)
+            history_lines = list(history.get(None, []))
+            rates = {}
+            names = {g.wname for g in self.studies}
+            original_days = iter(sorted(day for day in history if day is not None))
+            next_day = next(original_days, None)
+            for date in sorted({g.date for g in self.studies}):
+                while next_day is not None and next_day <= date:
+                    history_lines.extend(history[next_day])
+                    next_day = next(original_days, None)
+                rates[date] = rr.last_hist_gas_rates(history_lines, names)
             items = {datetime.strptime(item['date'], '%Y-%m-%d'): item for item in self.state['dates']}
             for (restart, restart_date), group in groups:
                 if self.cancel.is_set():
@@ -229,10 +241,15 @@ class GroupedBatch(al.AutoBatch):
                 for g in group:
                     active.setdefault(g.date, []).append(g)
                     reports.setdefault(g.date, dict(date=g.date.strftime('%Y-%m-%d'), wells=[], iterations=[],
-                        thresholds={}, metric=self.st.metric, skipped={}, status='running', message='', stop_reason=''))
+                        thresholds={}, metric=self.st.metric, skipped={}, status='running', message='', stop_reason='',
+                        run_id=self.state['run_id']))
                     report = reports[g.date]
                     report['wells'].append(g.wname)
                     report['thresholds'][g.wname] = self.st.thr(g.wname)
+                    if g.wname not in rates[g.date]:
+                        active[g.date].remove(g)
+                        report['skipped'][g.wname] = str(rr.NoHistoryError([g.wname]))
+                        continue
                     try:
                         rows, note = cells.read(g.wname, g.date, self.cfg.max_step_shift_days)
                         check_cells(rows, note)
@@ -253,14 +270,15 @@ class GroupedBatch(al.AutoBatch):
                         items[date]['status'] = 'running'
                     self._push(message=f'Рестарт {restart_date:%d.%m.%Y}, итерация {k}')
                     case = build_case(self.model_data, self.workdir, active, proposed, self.st, fixed,
-                                      end_date=end if self.mode == 'intervals' and k == 0 else None)
+                                      end_date=end if self.mode == 'intervals' and k == 0 else None, history=history)
                     rsm_path = self.runner.run(case, restart, f'группа {restart}, итерация {k}', self.cancel)
                     series = parse_rsm(rsm_path)
                     next_active, next_pairs = {}, {}
                     for date, studies in active.items():
                         item, report = items[date], reports[date]
                         model_rows = rr.model_regimes(series, case['study_steps'][date], case['model_start'])
-                        iteration = {'k': k, 'label': f'Группа {restart}', 'wells': {}, 'mults': {}, 'rsm': rsm_path}
+                        iteration = {'k': k, 'label': f'Группа {restart}', 'wells': {}, 'mults': {}, 'rsm': rsm_path, 'restart': restart,
+                                     'at': datetime.now().isoformat(timespec='seconds')}
                         for g in studies:
                             key = (date, g.wname)
                             result = rr.compare_with_gdi(model_rows[g.wname], g.wbp, g.bhp, self.cfg.ab_q_units)
@@ -275,7 +293,10 @@ class GroupedBatch(al.AutoBatch):
                                        err_dep=al._f(result['err_dep_pct']), p_res_gap=al._f(result['p_res_gap']),
                                        q=list(map(float, g.q)), dep_model=[al._f(v) for v in result['dep_model']],
                                        dep_gdi=[al._f(v) for v in result['dep_gdi']], a_gdi=al._f(g.a), b_gdi=al._f(g.b),
-                                       a_model=al._f(result['a_model']), b_model=al._f(result['b_model']), phase_notes=rate_notes)
+                                       a_model=al._f(result['a_model']), b_model=al._f(result['b_model']), phase_notes=rate_notes,
+                                       p_res_gdi=[al._f(v) for v in g.wbp], bhp_gdi=[al._f(v) for v in g.bhp],
+                                       p_res_model=[al._f(r.get('wbp')) for r in model_rows[g.wname]],
+                                       bhp_model=[al._f(r.get('wbhp')) for r in model_rows[g.wname]])
                             iteration['wells'][g.wname] = row
                             current = proposed.get(key, {'inc': 1.0, 'd': None, 'source': 'текущая модель'})
                             if k:
@@ -329,7 +350,9 @@ class GroupedBatch(al.AutoBatch):
                                         'source': 'нужна оценка инженера'}
                             next_pairs[key] = pair
                             next_active.setdefault(date, []).append(g)
-                        self._store(date, iteration, report, item)
+                        report['iterations'].append(iteration)
+                        item['runs'] = len(report['iterations'])
+                        self._save_report(date, report)
                     active, proposed = next_active, next_pairs
                     self._push()
                 for date, report in reports.items():
@@ -337,8 +360,7 @@ class GroupedBatch(al.AutoBatch):
                     item = items[date]
                     item['status'] = report['status']
                     item['message'] = ' · '.join(f'{w}: {reason}' for w, reason in report['skipped'].items())
-                    path = Path(self.workdir) / ('loop_' + date.strftime('%Y-%m-%d') + '.json')
-                    path.write_text(json.dumps(report, ensure_ascii=False), encoding='utf-8')
+                    self._save_report(date, report)
             self._push(status='done', message='Групповые прогоны завершены')
         except al.Cancelled:
             self._push(status='cancelled', message='Групповой прогон остановлен')

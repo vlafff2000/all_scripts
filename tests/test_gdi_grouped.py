@@ -138,3 +138,9 @@ def test_group_batch_retries_only_above_threshold(tmp_path, monkeypatch, manual)
     report = json.loads((work / 'loop_2014-01-14.json').read_text())
     assert report['iterations'][1]['wells']['W2']['err'] == 5
     assert report['iterations'][1]['mults']['W2']['inc'] == (4 if manual else 2)
+
+    from schedule_pxg.gdi_adapt.verify import build
+
+    rows = build(str(work))
+    assert [row['status'] for row in rows] == ['настроена', 'настроена']
+    assert [row['iteration'] for row in rows] == [0, 1]

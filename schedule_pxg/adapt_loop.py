@@ -309,6 +309,9 @@ def status(lid: str, date: str = '') -> dict:
                 raise ValueError('Для даты %s прогонов ещё не было.' % date)
             with open(path, encoding='utf-8') as f:
                 s = json.load(f)
+            run_id = e['loop'].state.get('run_id')
+            if run_id and s.get('run_id') != run_id:
+                raise ValueError('Для даты %s прогонов ещё не было.' % date)
         s['id'] = lid
         s['job'] = None
         return s
