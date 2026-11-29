@@ -28,9 +28,11 @@ def _fmt(d: datetime) -> str:
     return f'{d.day:02d} {MONTHS[d.month - 1]} {d.year}'
 
 
-def cut_schedule(text: str, start: datetime) -> List[str]:
+def cut_schedule(text: str, start: datetime, preserve_mults: bool = False) -> List[str]:
     """Строки расписания до первой даты >= start (сама дата и всё после отбрасываются). Блоки DATES целиком сохраняются."""
-    lines = [ln.rstrip('\r') for ln in strip_marked(text.split('\n'))]
+    lines = text.splitlines()
+    if not preserve_mults:
+        lines = strip_marked(lines)
     for b in scan_dates(lines):
         for idx, (i, d) in enumerate(b['items']):
             if d >= start:
@@ -281,7 +283,10 @@ def model_regimes(series: dict, steps: Sequence[RegimeStep], model_start: dateti
         tol = 1e-6 if t == int(t) else 0.0125
         bhp = _value_near(series[('WBHP', st.well)], t, tol)
         bp = _value_near(series[('WBP', st.well)], t, tol)
-        out.setdefault(st.well, []).append({'k': st.k, 'q': st.q, 't': t, 'wbhp': bhp, 'wbp': bp, 'dep': bp - bhp})
+        point = {'k': st.k, 'q': st.q, 't': t, 'wbhp': bhp, 'wbp': bp, 'dep': bp - bhp}
+        if ('WGPR', st.well) in series:
+            point['q_model'] = _value_near(series[('WGPR', st.well)], t, tol)
+        out.setdefault(st.well, []).append(point)
     return out
 
 

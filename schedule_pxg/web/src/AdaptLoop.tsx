@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import AdaptDashboard from './AdaptDashboard'
 import { Tables } from '../../../pxg_core/web-ui/table/Tables'
 import { tableOf } from '../../../pxg_core/web-ui/table/tableBuild'
-import { AdaptRequest, AdaptVerify, BatchState, adaptVerify, LoopInfo, LoopOpts, LoopState, getLoopInfo, getLoopStatus, loopInclude, pickFile, pickFolder, startLoop, stopLoop } from './api'
+import { AdaptRequest, AdaptVerify, BatchState, adaptVerify, LoopInfo, LoopOpts, LoopState, getLoopInfo, getLoopStatus, loopInclude, pickFile, pickFolder, startLoop, stopLoop, submitLoopMultipliers } from './api'
 
 const fmt = (x: number | null | undefined, d = 2) => (x === null || x === undefined ? '—' : x.toLocaleString('ru-RU', { maximumFractionDigits: d }))
 const STATUS: Record<string, string> = { idle: 'не запущен', running: 'идёт', done: 'завершён', failed: 'ошибка', cancelled: 'остановлен' }
@@ -53,9 +53,11 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
   const [incDate, setIncDate] = useState('')
   const write = (k: number, date = '') => guard(async () => {
     const r = await loopInclude(id, k, eff.workdir || kit, date)
-    setMsg('Include записан в ' + r.path + ' (' + r.wells + ' скв.). Вставьте его в модель: журнал мультов обновлён.')
+    setMsg('Include записан в ' + r.path + ' (' + r.wells + ' скв.). Вставьте его в расписание модели.')
   })
   const running = (bs?.status ?? st?.status) === 'running'
+  const mode = o.run_mode || 'dates'
+  const waiting = bs?.manual_pending ?? []
   const missing = [!wells.length && 'Отберите скважины на шаге 4', !eff.model && 'не найден файл модели .data: укажите его в «Дополнительно»', !eff.exe && 'не найден tNavigator: укажите его в «Дополнительно»'].filter(Boolean) as string[]
   const finished = !!bs && !running && bs.dates.length > 0 && bs.dates.every(x => x.status === 'done' || x.status === 'accepted' || x.status === 'skipped')
   const results = bs ? bs.dates.flatMap(x => Object.values(x.results)) : []
@@ -69,8 +71,18 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
         <li>Модель: <b>{eff.model || 'не найдена'}</b>{!o.model && d?.model ? ' (определена в проекте)' : ''}</li>
         <li>tNavigator: <b>{eff.exe || 'не найден'}</b></li>
         <li>Рабочая папка: <b>{eff.workdir}</b>{d?.work_exists ? ' (копия результатов уже есть)' : d?.results_gb ? ' (один раз скопируются результаты модели ≈ ' + fmt(d.results_gb, 0) + ' ГБ' + (d.free_gb !== null && d.free_gb !== undefined ? ', свободно ' + fmt(d.free_gb, 0) + ' ГБ' : '') + ')' : ''}</li>
-        <li>Даты отобранных ГДИ идут от поздних к ранним. Шаг рестарта определяется автоматически. Порог ошибки: {fmt(Number(o.threshold_pct), 1)} %</li>
+        <li>Порог ошибки: {fmt(Number(o.threshold_pct), 1)} %</li>
       </ul>
+      <div className="row">
+        <label>Режим прогона <select disabled={running} value={mode} onChange={e => upd('run_mode', e.target.value as LoopOpts['run_mode'])}>
+          <option value="dates">Отдельный прогон на дату ГДИ</option>
+          <option value="intervals">Один прогон на интервал между кубами</option>
+          <option value="full">Один прогон с самого раннего рестарта</option>
+        </select></label>
+        {mode === 'full' && <label><input disabled={running} type="checkbox" checked={!!o.manual_group}
+          onChange={e => upd('manual_group', e.target.checked)} /> Вводить WPIMULT и DFAC между итерациями</label>}
+      </div>
+      {mode !== 'dates' && <p className="muted small">Нужен календарь DATES и сохранённые шаги в outsol_ts_maps.meta. При частых датах задайте короткие режимы работы и отдыха в настройках прогона.</p>}
       <div className="row">
         <button className="primary" onClick={start} disabled={busy || running || missing.length > 0}>Запустить адаптацию</button>
         <button onClick={stop} disabled={!running}>Остановить</button>
@@ -78,6 +90,25 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
         {bs && <span className={bs.status === 'failed' ? 'bad' : 'muted'}>{running ? 'Дата ' + Math.min(doneDates + 1, bs.dates.length) + ' из ' + bs.dates.length : STATUS[bs.status]}{bs.message ? ': ' + bs.message : ''}{bs.stop_reason && bs.status !== 'done' ? ' · ' + bs.stop_reason : ''}</span>}
         {!bs && st && <span className={st.status === 'failed' ? 'bad' : 'muted'}>{STATUS[st.status]}{st.message ? ': ' + st.message : ''}{st.stop_reason ? ' · ' + st.stop_reason : ''}</span>}
       </div>
+      {!!waiting.length && <form key={waiting.map(r => r.date + r.well + r.inc + r.d).join('|')} onSubmit={event => {
+        event.preventDefault()
+        const inputs = new FormData(event.currentTarget)
+        void guard(async () => {
+          await submitLoopMultipliers(id, waiting.map((r, i) => ({
+            date: r.date, well: r.well, inc: Number(inputs.get('inc' + i)), d: Number(inputs.get('d' + i)),
+          })))
+          setBs(previous => previous ? { ...previous, manual_pending: [] } : previous)
+        })
+      }}>
+        <h3>Мульты для следующей итерации</h3>
+        <table className="data-grid dense"><thead><tr><th>Скважина</th><th>ГДИ</th><th>WPIMULT</th><th>DFAC</th></tr></thead>
+          <tbody>{waiting.map((r, i) => <tr key={r.well + r.date}><td>{r.well}</td><td>{r.date}</td>
+            <td><input aria-label={'WPIMULT ' + r.well + ' ' + r.date} name={'inc' + i} type="number" min={0} step="any" required defaultValue={r.inc} /></td>
+            <td><input aria-label={'DFAC ' + r.well + ' ' + r.date} name={'d' + i} type="number" min={0} step="any" required defaultValue={r.d ?? 0} /></td>
+          </tr>)}</tbody>
+        </table>
+        <button disabled={busy} className="primary" type="submit">Применить мульты и продолжить</button>
+      </form>}
       {missing.length > 0 && <p className="muted small">{missing.join('; ')}.</p>}
       {finished && <p className="note">Готово: скважин с подобранными мультами {results.length}, ошибка депрессии в среднем {fmt(results.length ? results.reduce((a, r) => a + (r.err ?? 0), 0) / results.length : null, 1)} %. Проверьте таблицу ниже и запишите include в модель.</p>}
       {finished && <div className="row"><button className="primary" disabled={busy} onClick={() => write(0)}>Записать include (все даты)</button></div>}
@@ -102,26 +133,29 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
         </div>
         <div className="row">
           <label>Порог, %<input style={{ width: 70 }} value={o.threshold_pct ?? ''} onChange={e => upd('threshold_pct', e.target.value as unknown as number)} /></label>
-          <label>Макс. итераций на дату<input style={{ width: 70 }} value={o.max_iter ?? ''} onChange={e => upd('max_iter', e.target.value as unknown as number)} /></label>
+          <label>Повторов после базового прогона<input style={{ width: 70 }} value={o.max_iter ?? ''} onChange={e => upd('max_iter', e.target.value as unknown as number)} /></label>
           <label>Мера<select value={o.metric} onChange={e => upd('metric', e.target.value as 'regimes' | 'dp2')}>
             {Object.entries(METRIC).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-          <label>Одна дата (пусто — все)<input style={{ width: 130 }} value={o.date || ''} onChange={e => { upd('date', e.target.value); upd('batch', !e.target.value) }} placeholder="ГГГГ-ММ-ДД" /></label>
-          <label>Шаг рестарта вручную<input style={{ width: 90 }} value={o.restart || ''} onChange={e => upd('restart', e.target.value)} placeholder="авто" /></label>
+          {mode === 'dates' && <label>Одна дата (пусто — все)<input style={{ width: 130 }} value={o.date || ''} onChange={e => { upd('date', e.target.value); upd('batch', !e.target.value) }} placeholder="ГГГГ-ММ-ДД" /></label>}
+          {mode !== 'dates' && <label>Работа на режиме, мин <input type="number" min={1} step="any" value={o.work_min ?? 60} onChange={e => upd('work_min', Number(e.target.value))} /></label>}
+          {mode !== 'dates' && <label>Отдых между режимами, мин <input type="number" min={0} step="any" value={o.rest_min ?? 30} onChange={e => upd('rest_min', Number(e.target.value))} /></label>}
+          {mode === 'dates' && <label>Шаг рестарта вручную<input style={{ width: 90 }} value={o.restart || ''} onChange={e => upd('restart', e.target.value)} placeholder="авто" /></label>}
         </div>
         <div className="row">
-          <label className="grow">Снимки модели (папка запуска или snapshots.pkl из калькулятора), необязательно: тогда базовый прогон на дату не нужен
-            <input value={o.snapshots || ''} onChange={e => upd('snapshots', e.target.value)} placeholder="Пусто — программа сама выполнит базовый прогон" /></label>
-          {d?.snapshots && <button disabled={busy || running} onClick={() => upd('snapshots', d.snapshots)}>Взять последний снимок комплекта</button>}
+          {mode === 'dates' && <label className="grow">Снимки модели (папка запуска или snapshots.pkl из калькулятора), необязательно: тогда базовый прогон на дату не нужен
+            <input value={o.snapshots || ''} onChange={e => upd('snapshots', e.target.value)} placeholder="Пусто — программа сама выполнит базовый прогон" /></label>}
+          {mode === 'dates' && d?.snapshots && <button disabled={busy || running} onClick={() => upd('snapshots', d.snapshots)}>Взять последний снимок комплекта</button>}
           <label title="Ускорение расчёта на видеокарте NVIDIA (ключ --use-gpu). Если видеокарты или ключа нет, расчёт идёт на CPU и в журнале написана причина"><input type="checkbox" checked={o.gpu !== false} onChange={e => upd('gpu', e.target.checked)} /> Считать на GPU</label>
-          <label title="Нужны снимки модели: скважины, у которых формула уже обещает ошибку в пределах порога, принимаются без прогона"><input type="checkbox" checked={!!o.accept_formula} onChange={e => upd('accept_formula', e.target.checked)} /> Принять по формуле без прогона</label>
+          {mode === 'dates' && <label title="Нужны снимки модели: скважины, у которых формула уже обещает ошибку в пределах порога, принимаются без прогона"><input type="checkbox" checked={!!o.accept_formula} onChange={e => upd('accept_formula', e.target.checked)} /> Принять по формуле без прогона</label>}
         </div>
-        <p className="muted small">Шаг рестарта берётся из журнала расчёта модели (RESULTS/*.job.log); вручную нужен только если журнала нет. Прогоны идут строго по одному, от поздних дат к ранним (рестарт с ранней даты перезаписывает шаги, нужные для поздних). Порог по скважине задаётся в настройках критерия депрессии и приоритетнее общего.</p>
+        {mode === 'dates' && <p className="muted small">Шаг рестарта берётся из журнала расчёта модели (RESULTS/*.job.log); вручную нужен только если журнала нет. Прогоны идут строго по одному, от поздних дат к ранним (рестарт с ранней даты перезаписывает шаги, нужные для поздних). Порог по скважине задаётся в настройках критерия депрессии и приоритетнее общего.</p>}
       </details>
       {msg && <p className="note">{msg}</p>}
       {(bs || st)?.source_restart && <p className="muted small">Последний сохранённый рестарт оригинала: {(bs || st)?.source_restart?.date}, шаг {(bs || st)?.source_restart?.step}.</p>}
       {(bs || st)?.work_restart && <p className="muted small">До сверки рабочей копии: {(bs || st)?.work_restart?.date}, шаг {(bs || st)?.work_restart?.step}.</p>}
       {st?.job && running && <p className="muted small">tNavigator: шаг {st.job.step || '…'}, {fmt(st.job.seconds, 0)} с</p>}
       {st?.skipped_dates && st.skipped_dates.length > 0 && <p className="muted small">Один цикл ведётся по одной дате ГДИ: скважины с другой датой ({st.skipped_dates.join(', ')}) пропущены; запустите цикл для их даты отдельно.</p>}
+      {well && st?.iterations.at(-1)?.wells[well]?.phase_notes?.map((note, index) => <p key={index} className="muted small">{well} · {note}</p>)}
       {st?.skipped && Object.entries(st.skipped).map(([w, r]) => <p key={w} className="muted small">Скв. {w}: {r}</p>)}
 
       {bs && <>

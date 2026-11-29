@@ -27,8 +27,8 @@ def test_save_roundtrip_and_clear(tmp_path, monkeypatch):
     project.mkdir()
     assert workspace.save(str(project)) == os.path.abspath(project)
     assert json.loads(path.read_text(encoding="utf-8")) == {"project": os.path.abspath(project)}
-    assert workspace.folder("ready") == os.path.join(os.path.abspath(project), "готовые")
-    assert workspace.folder("exports") == os.path.join(os.path.abspath(project), "выгрузки")
+    assert workspace.folder("ready") == os.path.join(os.path.abspath(project), "ready")
+    assert workspace.folder("exports") == os.path.join(os.path.abspath(project), "exports")
     # None не меняет проект, пустая строка сбрасывает его
     assert workspace.save(None) == os.path.abspath(project)
     assert workspace.save("  ") == ""
@@ -124,7 +124,7 @@ def test_hub_project_is_default_when_nothing_chosen(tmp_path, monkeypatch):
     hub = tmp_path / "Проект"
     monkeypatch.setenv("PXG_PROJECT", str(hub))
     assert workspace.load() == str(hub)
-    assert workspace.folder("exports") == os.path.join(str(hub), "выгрузки")
+    assert workspace.folder("exports") == os.path.join(str(hub), "exports")
     # явный выбор сильнее
     other = tmp_path / "другой"
     workspace.save(str(other))

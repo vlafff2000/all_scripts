@@ -83,8 +83,7 @@ def atlas_project_folder(storage: str = "", project: str = "") -> Optional[Path]
     if root is None:
         return None
     pid = project or atlas_source.default_project(atlas_source.list_projects(root))
-    folder = Path(root) / "projects" / pid if pid else None
-    return folder if folder is not None and folder.is_dir() else None
+    return atlas_source.project_folder(root, pid)
 
 
 FUNDS = {"production": "Эксплуатационная", "observation": "Наблюдательная", "geophysical": "Геофизическая", "control": "Контрольная"}

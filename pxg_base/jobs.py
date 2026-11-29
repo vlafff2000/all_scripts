@@ -35,7 +35,7 @@ def export_dir() -> Path:
     project_exports = workspace.folder("exports")
     if project_exports:
         return Path(project_exports).resolve()
-    return Path("выгрузки").resolve()
+    return Path("exports").resolve()
 
 
 class Job:

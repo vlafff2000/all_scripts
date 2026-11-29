@@ -1524,6 +1524,14 @@ async def adapt_loop_excel(request: Request):
                     headers={"Content-Disposition": "attachment; filename=adaptation_iterations.xlsx"})
 
 
+async def adapt_loop_manual(request: Request):
+    body = await request.json()
+    try:
+        return JSONResponse(adapt_loop.manual_group(str(body.get('id') or ''), body.get('rows') or []))
+    except (ValueError, TypeError, KeyError) as exc:
+        return _err(str(exc))
+
+
 async def adapt_loop_stop(request: Request):
     body = await request.json()
     try:
@@ -1806,6 +1814,7 @@ def build_app() -> Starlette:
         Route("/api/adapt/loop/start", adapt_loop_start, methods=["POST"]),
         Route("/api/adapt/loop/status", adapt_loop_status),
         Route("/api/adapt/loop/excel", adapt_loop_excel),
+        Route("/api/adapt/loop/manual", adapt_loop_manual, methods=["POST"]),
         Route("/api/adapt/loop/stop", adapt_loop_stop, methods=["POST"]),
         Route("/api/adapt/loop/include", adapt_loop_include, methods=["POST"]),
         Route("/api/adapt/verify", adapt_verify, methods=["POST"]),

@@ -106,6 +106,23 @@ def list_projects(root: Optional[Path]) -> List[dict]:
     return sorted(out, key=lambda p: p["updated"], reverse=True)
 
 
+def project_folder(root: Path, pid: str) -> Optional[Path]:
+    """Физическая папка по постоянному id из manifest, с поддержкой старых папок."""
+    if not pid or Path(pid).name != pid or pid in (".", ".."):
+        return None
+    projects = root / "projects"
+    direct = projects / pid
+    for manifest in projects.glob("*/manifest.json"):
+        try:
+            data = json.loads(manifest.read_text("utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("id") == pid:
+            return manifest.parent
+    # Старые интеграции могли хранить здесь только настройки и пресеты.
+    return direct if direct.is_dir() and not (direct / "manifest.json").exists() else None
+
+
 def default_project(projects: List[dict]) -> str:
     """Проект по умолчанию — подсказка, выбор остаётся за инженером: самый свежий не демонстрационный с расходами."""
     for p in projects:
@@ -137,8 +154,10 @@ class AtlasData:
 
     def __init__(self, root: Path, pid: str):
         self.root, self.pid = root, pid
-        base = root / "projects" / pid
+        base = project_folder(root, pid)
         try:
+            if base is None:
+                raise FileNotFoundError(pid)
             self.manifest = json.loads((base / "manifest.json").read_text("utf-8"))
         except (OSError, ValueError) as e:
             raise FileNotFoundError("Проект Атласа не найден или не читается: %s" % pid) from e

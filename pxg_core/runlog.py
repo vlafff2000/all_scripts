@@ -100,7 +100,9 @@ class _Handler(RotatingFileHandler):
 
 
 def _file_name(app: str) -> str:
-    slug = re.sub(r"[^\w-]+", "_", app, flags=re.U).strip("_").lower() or "pxg"
+    names = {"ГДМ": "gdm", "Карты": "maps", "Поисковик": "finder",
+             "Работа с исходными данными": "data_processing", "Распознавание": "ocr"}
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", names.get(app, app)).strip("_").lower() or "pxg"
     return slug + ".log"
 
 

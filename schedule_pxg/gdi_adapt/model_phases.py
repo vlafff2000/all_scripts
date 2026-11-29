@@ -401,9 +401,16 @@ class ModelCells:
 
 
 def check_cells(cells, note):
-    if cells and 'неполные' not in note and all(
-            0.99 <= row.get('SWAT', -1) <= 1.001 and 0 <= row.get('SGAS', -1) <= 0.01 for row in cells):
+    if not cells or 'неполные' in note:
+        return
+    if all(0.99 <= row.get('SWAT', -1) <= 1.001 and 0 <= row.get('SGAS', -1) <= 0.01 for row in cells):
         raise PhaseMismatch(note + ' Все прочитанные открытые ячейки практически полностью водонасыщены (Sw ≥ 99%, Sg ≤ 1%).')
+    krg = [row.get('KRG', row.get('KRGAS')) for row in cells]
+    if all(value is not None and value <= 0 for value in krg):
+        raise PhaseMismatch(note + ' ОФП газа равна нулю во всех прочитанных открытых ячейках.')
+    for key, label in (('PORV', 'поровый объём'), ('PORO', 'пористость')):
+        if all(key in row and row[key] <= 0 for row in cells):
+            raise PhaseMismatch(note + f' Во всех прочитанных открытых ячейках {label} неположителен.')
 
 
 def assess_snapshot(snap, pvt) -> list[str]:
@@ -434,8 +441,6 @@ def assess_snapshot(snap, pvt) -> list[str]:
     krg = [row.get('KRG', row.get('KRGAS')) for row in cells]
     if krg and all(value is not None for value in krg):
         notes.append(f'Относительная проницаемость газа во вскрытых ячейках: {min(krg):.3g}–{max(krg):.3g}.')
-        if max(krg) <= 0 and notes and 'неполные' not in notes[0]:
-            raise PhaseMismatch(notes[0] + ' ОФП газа равна нулю во всех прочитанных открытых ячейках.')
     water = getattr(snap, 'cwpr', None)
     oil = getattr(snap, 'copr', None)
     pressure = snap.cbp

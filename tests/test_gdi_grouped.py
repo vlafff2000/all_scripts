@@ -1,0 +1,140 @@
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from schedule_pxg.gdi_adapt import grouped
+from schedule_pxg.gdi_adapt.autoloop import LoopSettings
+from test_gdi_adapt_launch import make_model
+
+
+def day(number):
+    return datetime(2014, 1, number)
+
+
+def study(number, well, *rates):
+    return SimpleNamespace(date=day(number), wname=well, q=rates)
+
+
+def test_groups_use_original_saved_restart_dates():
+    studies = [study(10, 'W1', 111), study(14, 'W2', 222), study(30, 'W1', 333)]
+    steps = [(5, day(1)), (20, day(30))]
+    assert grouped.intervals(studies, steps, 'intervals') == [(steps[1], studies[2:]), (steps[0], studies[:2])]
+    assert grouped.intervals(studies, steps, 'full') == [(steps[0], studies)]
+
+
+def test_group_schedule_preserves_history_and_retries_only_failed_study(tmp_path):
+    root = tmp_path / 'model'
+    make_model(root)
+    model = str(root / 'BASE.DATA')
+    settings = LoopSettings(work_min=60)
+    studies = {day(10): [study(10, 'W1', 111)], day(14): [study(14, 'W2', 222, 223)]}
+    history = root / 'sch_b.inc'
+    history.write_text(history.read_text().replace(' 14 JAN', '/\nWEFAC\nW2 0.9 /\n/\nDATES\n 14 JAN'))
+    copy_before = history.read_bytes()
+    work = str(tmp_path / 'work')
+    first = grouped.build_case(model, work, studies, {}, settings, end_date=day(30))
+    text = Path(first['include']).read_text()
+    assert '111.0' in text and '222.0' in text and '250000.0' in text and 'W2 0.9' in text
+    assert '30 JAN' in text and 'W1\tOPEN\tGRAT\t1*\t1*\t1.0' in text
+    assert first['study_steps'][day(14)][1].end == day(14).replace(hour=2, minute=30)
+
+    kept = {(day(10), 'W1'): {'inc': 2, 'd': 3}}
+    retry = grouped.build_case(model, work, {day(14): studies[day(14)]}, {}, settings, fixed=kept)
+    text = Path(retry['include']).read_text()
+    assert '111.0' not in text and '222.0' in text and '30 JAN' not in text
+    assert text.index('W2 0.9') < text.index('W1\t2\t/') < text.index('222.0')
+    assert history.read_bytes() == copy_before
+
+
+def test_group_rejects_original_events_inside_test(tmp_path):
+    root = tmp_path / 'model'
+    make_model(root)
+    with pytest.raises(grouped.cb.CaseError, match='перекрывает'):
+        grouped.build_case(str(root / 'BASE.DATA'), str(tmp_path / 'work'),
+                           {day(29): [study(29, 'W1', 111, 222)]}, {}, LoopSettings(step_days=1))
+
+
+def test_group_uses_relative_increments_for_repeated_well(tmp_path):
+    root = tmp_path / 'model'
+    make_model(root)
+    studies = {day(10): [study(10, 'W1', 111)], day(14): [study(14, 'W1', 222)]}
+    pairs = {(day(10), 'W1'): {'inc': 2, 'd': 3}, (day(14), 'W1'): {'inc': 6, 'd': 4}}
+    case = grouped.build_case(str(root / 'BASE.DATA'), str(tmp_path / 'work'), studies, pairs, LoopSettings(work_min=60))
+    text = Path(case['include']).read_text()
+    assert 'W1\t2\t/' in text and 'W1\t3\t/' in text
+    assert 'W1\t3.00000000e+00' in text and 'W1\t4.00000000e+00' in text
+
+
+@pytest.mark.parametrize('manual', [False, True])
+def test_group_batch_retries_only_above_threshold(tmp_path, monkeypatch, manual):
+    import json
+    import threading
+
+    root = tmp_path / 'model'
+    make_model(root)
+    meta = root / 'RESULTS' / 'BASE' / 'outsol_ts_maps.meta'
+    meta.parent.mkdir(parents=True)
+    meta.write_text('[timesteps]\n2014-01-01 = 5\n2014-01-30 = 20\n')
+    settings = LoopSettings(work_min=60, max_iter=1)
+    studies = [study(10, 'W1', 111), study(14, 'W2', 222)]
+    for item in studies:
+        item.wbp, item.bhp, item.a, item.b = [100], [90], 1, 1
+
+    class Cells:
+        def __init__(self, model):
+            pass
+
+        def read(self, *args):
+            return [], 'нет куба'
+
+        def attach(self, *args):
+            pass
+
+    calls = []
+
+    class Runner:
+        def run(self, case, restart, label, cancel):
+            calls.append((restart, case['study_steps'], Path(case['include']).read_text()))
+            return str(len(calls))
+
+    monkeypatch.setattr(grouped, 'ModelCells', Cells)
+    monkeypatch.setattr(grouped, 'parse_rsm', int)
+    monkeypatch.setattr(grouped.rr, 'snapshot_with_fallback', lambda *args: object())
+    monkeypatch.setattr(grouped, 'assess_snapshot', lambda *args: ['диагностика'])
+    monkeypatch.setattr(grouped.al, 'adapt_well', lambda *args: SimpleNamespace(pi_mult=2, d=3))
+    monkeypatch.setattr(grouped.rr, 'model_regimes', lambda series, steps, model_start: {
+        steps[0].well: [{'t': 1, 'err': 5 if steps[0].well == 'W1' or series > 1 else 25}],
+    })
+    monkeypatch.setattr(grouped.rr, 'compare_with_gdi', lambda model, *args: dict(
+        err_dp2_pct=model[0]['err'], err_dep_pct=1, p_res_gap=0, dep_model=[1],
+        dep_gdi=[1], a_model=1, b_model=1))
+    cfg = SimpleNamespace(max_step_shift_days=30, ab_q_units='10^3 m3/day',
+                          bounds_for=lambda well: ((0.1, 10), (0, 10)))
+    work = tmp_path / 'work'
+    batch = grouped.GroupedBatch(str(root / 'BASE.DATA'), str(work), Runner(), studies, cfg,
+                                 None, settings, 'full', manual)
+    if manual:
+        pending = threading.Event()
+        batch.on_update = lambda state: pending.set() if state['manual_pending'] else None
+        thread = threading.Thread(target=batch.run)
+        thread.start()
+        try:
+            assert pending.wait(5)
+            assert len(calls) == 1
+            assert [(row['date'], row['well']) for row in batch.state['manual_pending']] == [('2014-01-14', 'W2')]
+            batch.submit([dict(date='2014-01-14', well='W2', inc=4, d=5)])
+            thread.join(5)
+        finally:
+            batch.stop()
+            thread.join(5)
+    else:
+        batch.run()
+    assert batch.state['status'] == 'done', batch.state['stop_reason']
+    assert [call[0] for call in calls] == [5, 5]
+    assert set(calls[0][1]) == {day(10), day(14)} and set(calls[1][1]) == {day(14)}
+    assert '111.0' not in calls[1][2] and '30 JAN' not in calls[1][2]
+    report = json.loads((work / 'loop_2014-01-14.json').read_text())
+    assert report['iterations'][1]['wells']['W2']['err'] == 5
+    assert report['iterations'][1]['mults']['W2']['inc'] == (4 if manual else 2)
