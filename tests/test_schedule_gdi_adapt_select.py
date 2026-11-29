@@ -363,7 +363,7 @@ def test_rsm_provider_reads_original_without_copy(tmp_path):
     snap = provider(SimpleNamespace(wname='295', date=date))
     assert snap.connections == ['1 1 4', '1 1 5'] and snap.substituted
     assert abs(snap.shift_days) == .5 and snap.wgpr > 0
-    with pytest.raises(ModelDataError, match='нет WBP'):
+    with pytest.raises(ModelDataError, match=r'Скважина missing.*нет.*WBP'):
         provider(SimpleNamespace(wname='missing', date=date))
     with pytest.raises(ModelDataError, match='нет пригодного шага'):
         provider(SimpleNamespace(wname='295', date=dt.datetime(2050, 1, 1)))
@@ -405,3 +405,106 @@ def test_assessment_reports_unreachable_rate_and_preserves_other_wells(monkeypat
     assert [(r['well'], r['status'], r['error']) for r in rows] == [
         ('1', 'настроена', 0), ('2', 'дебит недостижим', None), ('3', 'нет оценки', None)]
     assert 'Нет сводки скважины' in rows[-1]['notes']
+
+
+def _binary_assessment_files(tmp_path, full):
+    from tests.test_tnav_results import _blk
+
+    deck = tmp_path / 'BASE.DATA'
+    deck.write_text('RUNSPEC\nMETRIC\nSTART\n 1 JAN 2025 /\nSCHEDULE\n')
+    run = tmp_path / 'RESULTS' / 'BASE'
+    run.mkdir(parents=True)
+    keys = ['TIME', 'WBHP', 'WBP', 'WGPR']
+    units = ['HOURS', 'BARS', 'BARSA', 'SM3/DAY']
+    row = [24, 90, 100, 50_000]
+    if full:
+        keys += ['CEKH', 'CTFAC', 'CDFAC', 'CDRD', 'CGPR']
+        units += ['', 'CP.RM3/D', '', 'BARS', 'SM3/DAY']
+        row += [20, 2, .001, 10, 50_000]
+    (run / 'result.SMSPEC').write_bytes(
+        _blk('STARTDAT', 'INTE', [1, 1, 2025]) +
+        _blk('DIMENS', 'INTE', [len(keys), 2, 2, 2]) +
+        _blk('KEYWORDS', 'CHAR', keys) +
+        _blk('WGNAMES', 'CHAR', [''] + ['W1'] * (len(keys) - 1)) +
+        _blk('NUMS', 'INTE', [0, 0, 0, 0] + ([6] * 5 if full else [])) +
+        _blk('UNITS', 'CHAR', units))
+    (run / 'result.UNSMRY').write_bytes(_blk('PARAMS', 'REAL', row))
+    return deck
+
+
+@pytest.mark.parametrize('full', [False, True])
+def test_binary_summary_without_rsm(tmp_path, full):
+    from datetime import datetime
+    from types import SimpleNamespace
+    from schedule_pxg.gdi_adapt.errors import ModelDataError
+    from schedule_pxg.gdi_adapt.rsm_provider import RsmProvider
+
+    deck = _binary_assessment_files(tmp_path, full)
+    before = {p: p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
+    study = SimpleNamespace(wname='W1', date=datetime(2025, 1, 2))
+    provider = RsmProvider(str(deck), 0, {'W1'})
+    if full:
+        snap = provider(study)
+        assert snap.connections == ['2 1 2']
+        assert snap.source == 'SMSPEC/UNSMRY'
+        assert snap.t_date == '02.01.2025' and snap.wgpr == 50_000
+    else:
+        with pytest.raises(ModelDataError, match='Депрессия при дебите модели'):
+            provider(study)
+    snap = RsmProvider(str(deck), 0, {'W1'}, history=True)(study)
+    assert snap.wbp - snap.wbhp == 10 and snap.wgpr == 50_000
+    assert {p: p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()} == before
+
+
+def test_history_assessment_uses_observed_drawdown_without_cells_or_pvt(tmp_path, monkeypatch):
+    from datetime import datetime
+    from schedule_pxg.gdi_adapt import assessment
+    from schedule_pxg.gdi_adapt.gdi import GDI
+    from types import SimpleNamespace
+
+    deck = _binary_assessment_files(tmp_path, False)
+    study = GDI('W1', datetime(2025, 1, 2), wbp=np.array([100., 100.]), bhp=np.array([90., 85.]),
+                q=np.array([50_000., 70_000.]), a=38., b=0.)
+    monkeypatch.setattr(assessment.selection, 'chosen_for_kit', lambda *_: [('W1', study)])
+    chosen = SimpleNamespace(rows=[SimpleNamespace(well='1', model='W1', include=True)])
+    cfg = SimpleNamespace(all_dates=False, max_step_shift_days=1, ab_q_units='10^3 m3/day', p_res_gap_warn_bar=1)
+    row = assessment.assess(str(deck), chosen, cfg, 'history', 5)['rows'][0]
+    assert row['status'] == 'настроена' and row['error'] == pytest.approx(0.)
+    assert row['step'] == '02.01.2025' and 'Сводка: SMSPEC/UNSMRY.' in row['notes']
+
+
+def test_text_summary_matches_model_name_with_different_binary_prefix(tmp_path):
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    from schedule_pxg.gdi_adapt.rsm_provider import RsmProvider
+    from tests.test_gdi_adapt_regime_run import make_rsm
+
+    deck = _binary_assessment_files(tmp_path, False)
+    make_rsm(str(tmp_path / 'RESULTS' / 'BASE.RSM'))
+    target = datetime(2025, 1, 1) + timedelta(days=13076)
+    snap = RsmProvider(str(deck), 0, {'295'})(SimpleNamespace(wname='295', date=target))
+    assert snap.source == 'RSM' and snap.wgpr == pytest.approx(346_430.)
+
+
+def test_assessment_uses_selected_scenario_before_saved_run_model(tmp_path, monkeypatch):
+    from starlette.testclient import TestClient
+    from schedule_pxg import api
+    from schedule_pxg.gdi_adapt import assessment
+    from schedule_pxg.project import Project
+
+    selected = _binary_assessment_files(tmp_path, False)
+    previous = tmp_path / 'PREVIOUS.DATA'
+    previous.write_text('')
+    project = Project()
+    project.results['Текущий сценарий'] = str(selected.parent / 'RESULTS' / 'BASE')
+    project.adapt['tnav'] = {'model': str(previous)}
+    folder = tmp_path / 'project'
+    project.save(str(folder))
+    db = tmp_path / 'gdi.xlsx'
+    _db().to_excel(db, index=False)
+    monkeypatch.setattr(api, 'FOLDER', str(folder))
+    monkeypatch.setattr(assessment, 'assess', lambda model, *_: {'model': model, 'rows': []})
+    response = TestClient(api.build_app()).post('/api/adapt/assessment', json={
+        'db': str(db), 'scenario': 'Текущий сценарий', 'settings': {'date_fix': False}, 'metric': 'history',
+    })
+    assert response.status_code == 200 and response.json()['model'] == str(selected)

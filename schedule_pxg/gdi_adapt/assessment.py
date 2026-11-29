@@ -16,9 +16,10 @@ def assess(model, selected, cfg, metric, threshold):
     chosen = selection.chosen_for_kit(selected, cfg.all_dates)
     if not chosen:
         raise ValueError('Отберите хотя бы одно исследование.')
-    provider = RsmProvider(model, cfg.max_step_shift_days)
-    pvt = model_pvt(model, warn=lambda *_: None)
-    cells = ModelCells(model)
+    history = metric == 'history'
+    provider = RsmProvider(model, cfg.max_step_shift_days, {name for name, _ in chosen}, history)
+    pvt = model_pvt(model, warn=lambda *_: None) if not history else None
+    cells = ModelCells(model) if not history else None
     wells = {row.model: row.well for row in selected.rows if row.include}
     rows = []
     for name, study in chosen:
@@ -30,23 +31,30 @@ def assess(model, selected, cfg, metric, threshold):
             try:
                 snap = provider(gdi)
             except AdaptError:
-                cell_rows, cell_note = cells.read(name, gdi.date, cfg.max_step_shift_days)
-                check_cells(cell_rows, cell_note)
-                row['notes'].append(cell_note)
+                if cells is not None:
+                    cell_rows, cell_note = cells.read(name, gdi.date, cfg.max_step_shift_days)
+                    check_cells(cell_rows, cell_note)
+                    row['notes'].append(cell_note)
                 raise
             row['step'] = snap.t_date
-            cells.attach(snap, gdi, cfg)
-            row['notes'] = assess_snapshot(snap, pvt)
-            current_pvt = pvt.for_connections(snap.pvt_regions, len(snap.cbp)) if isinstance(pvt, RegionalPVT) else pvt
-            flow = physics.Inflow(snap, current_pvt, cfg.inflow)
             measured = gdi.wbp - gdi.bhp
-            if metric == 'history':
-                model_dep = flow.dp_for_rate(snap.wgpr)
+            if history:
+                model_dep = snap.wbp - snap.wbhp
                 reference = depression.gdi_dep_at_rate(gdi.a, gdi.b, snap.wgpr, float(np.mean(gdi.wbp)), cfg.ab_q_units)
+                if not np.isfinite(reference):
+                    row['notes'].append('При дебите модели депрессия по кривой ГДИ не определена.')
+                elif not np.min(gdi.q) <= snap.wgpr <= np.max(gdi.q):
+                    row['notes'].append('Дебит модели вне диапазона режимов ГДИ. Кривая ГДИ экстраполирована.')
             else:
+                cells.attach(snap, gdi, cfg)
+                row['notes'] = assess_snapshot(snap, pvt)
+                current_pvt = pvt.for_connections(snap.pvt_regions, len(snap.cbp)) if isinstance(pvt, RegionalPVT) else pvt
+                flow = physics.Inflow(snap, current_pvt, cfg.inflow)
                 model_dep, reference = flow.dp_for_rate(gdi.q), measured
                 if metric == 'dp2':
                     model_dep, reference = flow.dp2(model_dep), gdi.wbp ** 2 - gdi.bhp ** 2
+            if getattr(snap, 'source', ''):
+                row['notes'].append('Сводка: ' + snap.source + '.')
             gap = depression.p_res_gap(snap.wbp, gdi.wbp)
             warning = depression.p_res_gap_warning(gap, measured, cfg.p_res_gap_warn_bar)
             if warning:
