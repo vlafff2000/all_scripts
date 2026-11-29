@@ -541,6 +541,8 @@ class AutoBatch:
                 old = json.load(f)
         except (OSError, ValueError):
             return
+        if old.get('run_id'):
+            return
         done = {x['date']: x for x in old.get('dates', []) if x.get('status') in ('done', 'accepted')}
         for i, x in enumerate(self.state['dates']):
             if x['date'] in done and done[x['date']].get('wells') == x['wells']:

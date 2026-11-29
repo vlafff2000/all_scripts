@@ -39,39 +39,39 @@ def _flush():
 
 
 def test_setup_writes_environment_and_actions(logs):
-    runlog.setup("Тест")
+    runlog.setup("ГДМ")
     runlog.action("Тест: кнопка", папка=os.path.expanduser("~") + "/данные")
     with runlog.timed("чтение сетки", файл="a.EGRID") as t:
         t["кэш"] = "попал"
     runlog.summary("расчёт", скважин=5)
     _flush()
-    text = (logs / "тест.log").read_text(encoding="utf8")
-    for part in ("запуск «Тест»", "Версия сборки", "Ядер:", "PXG_WORKERS", "действие: Тест: кнопка", "~/данные",
+    text = (logs / "gdm.log").read_text(encoding="utf8")
+    for part in ("запуск «ГДМ»", "Версия сборки", "Ядер:", "PXG_WORKERS", "действие: Тест: кнопка", "~/данные",
                  "этап «чтение сетки»", "кэш=попал", "итог: расчёт; скважин=5"):
         assert part in text
     assert os.path.expanduser("~") + "/" not in text or os.path.expanduser("~") == "/"
 
 
 def test_timed_logs_error_with_traceback(logs):
-    runlog.setup("Тест", announce=False)
+    runlog.setup("ГДМ", announce=False)
     with pytest.raises(ValueError):
         with runlog.timed("этап"):
             raise ValueError("плохо")
     _flush()
-    text = (logs / "тест.log").read_text(encoding="utf8")
+    text = (logs / "gdm.log").read_text(encoding="utf8")
     assert "завершился ошибкой" in text and "ValueError: плохо" in text and "Traceback" in text
 
 
 def test_rotation_is_bounded(logs, monkeypatch):
     monkeypatch.setattr(runlog, "MAX_BYTES", 2000)
-    runlog.setup("Тест", announce=False)
-    handler = next(h for h in logging.getLogger("pxg").handlers if getattr(h, "app", "") == "Тест")
+    runlog.setup("ГДМ", announce=False)
+    handler = next(h for h in logging.getLogger("pxg").handlers if getattr(h, "app", "") == "ГДМ")
     handler.maxBytes = 2000
     for i in range(200):
         runlog.action("строка %d" % i)
     _flush()
     names = sorted(p.name for p in logs.iterdir())
-    assert "тест.log" in names and "тест.log.1" in names and len(names) <= runlog.BACKUPS + 1
+    assert "gdm.log" in names and "gdm.log.1" in names and len(names) <= runlog.BACKUPS + 1
 
 
 def _app():
@@ -86,7 +86,7 @@ def _app():
 
 
 def test_requests_logged_and_bundle(logs):
-    runlog.setup("Тест", announce=False)
+    runlog.setup("ГДМ", announce=False)
     c = TestClient(_app(), raise_server_exceptions=False)
     c.get("/api/ok")                    # чтение без замечаний в лог не пишется
     c.post("/api/ok")
@@ -97,8 +97,8 @@ def test_requests_logged_and_bundle(logs):
     got = c.get(r["url"])
     assert got.status_code == 200 and got.content == (logs / "send" / r["name"]).read_bytes()
     z = zipfile.ZipFile(logs / "send" / r["name"])
-    assert {"environment.txt", "тест.log"} <= set(z.namelist())
-    text = z.read("тест.log").decode("utf8")
+    assert {"environment.txt", "gdm.log"} <= set(z.namelist())
+    text = z.read("gdm.log").decode("utf8")
     assert "POST /api/ok -> 200" in text and "GET /api/ok" not in text
     assert "GET /api/boom: необработанная ошибка" in text and "RuntimeError: сбой" in text
     assert c.get("/api/log/download").status_code == 200

@@ -447,11 +447,12 @@ export const histModelXlsx = (b: HmBody) => download('/api/results/histmodel/xls
 export interface LoopOpts {
   exe: string; model: string; workdir: string; restart: string; date: string; threshold_pct: number; max_iter: number; metric: 'regimes' | 'dp2'; wells: string[]
   batch: boolean; snapshots: string; accept_formula: boolean; gpu: boolean
+  run_mode: "dates" | "intervals" | "full"; manual_group: boolean; work_min: number; rest_min: number
 }
 export interface LoopWell {
   err: number | null; err_dep: number | null; err_dp2: number | null; p_res_gap: number | null; e: number | null
   dep_model: (number | null)[]; dep_gdi: (number | null)[]; q: number[]; a_model: number | null; b_model: number | null; a_gdi: number | null; b_gdi: number | null
-  snapshot_error?: string
+  snapshot_error?: string; phase_notes?: string[]
 }
 export interface LoopMult { inc: number; d: number | null; source?: string; problems?: string[] }
 export interface LoopIter { k: number; label: string; mults: Record<string, LoopMult>; wells: Record<string, LoopWell>; at: string }
@@ -467,7 +468,9 @@ export const getLoopInfo = () => call<LoopInfo>('/api/adapt/loop')
 export const startLoop = (b: AdaptRequest, loop: Partial<LoopOpts>) => call<{ id: string }>('/api/adapt/loop/start', post({ ...b, loop }))
 export interface BatchDate { date: string; wells: string[]; status: 'queued' | 'running' | 'done' | 'accepted' | 'skipped' | 'failed'; runs: number; message?: string
   results: Record<string, { err: number | null; inc: number; d: number | null; k: number; source: string }> }
-export interface BatchState extends RestartStatus { id: string; status: LoopState['status']; message: string; stop_reason: string; dates: BatchDate[] }
+export interface BatchState extends RestartStatus { manual_pending?: { date: string; well: string; inc: number; d: number | null }[]; id: string; status: LoopState['status']; message: string; stop_reason: string; dates: BatchDate[] }
 export const getLoopStatus = (id: string, date = '') => call<LoopState & Partial<BatchState>>('/api/adapt/loop/status?' + new URLSearchParams(date ? { id, date } : { id }))
+export const submitLoopMultipliers = (id: string, rows: { date: string; well: string; inc: number; d: number }[]) =>
+  call<{ ok: boolean }>('/api/adapt/loop/manual', post({ id, rows }))
 export const stopLoop = (id: string) => call<{ ok: boolean }>('/api/adapt/loop/stop', post({ id }))
 export const loopInclude = (id: string, k: number, out: string, date = '') => call<{ path: string; wells: number }>('/api/adapt/loop/include', post({ id, k, out, date }))

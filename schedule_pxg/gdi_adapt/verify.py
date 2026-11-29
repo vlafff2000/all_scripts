@@ -60,6 +60,8 @@ def build(workdir: str, date_orig: Optional[Dict[str, str]] = None, expected: Op
     for item in batch.get('dates', []):
         d = item.get('date', '')
         loop = _read(os.path.join(workdir, 'loop_%s.json' % d)) or {}
+        if loop.get('run_id') != batch.get('run_id'):
+            loop = {}
         thr = loop.get('thresholds') or {}
         skipped = loop.get('skipped') or {}
         iters = {it.get('k'): it for it in loop.get('iterations', [])}
@@ -71,7 +73,7 @@ def build(workdir: str, date_orig: Optional[Dict[str, str]] = None, expected: Op
             if r and str(r.get('source', '')).startswith('по формуле'):
                 row.update(status=FORMULA, err_pct=_num(r.get('err')), pi_mult=_num(r.get('inc')),
                            reason='формула обещает ошибку в пределах порога; модель не запускалась')
-            elif r and _num(r.get('err')) is not None and (r.get('k') or 0) >= 1:
+            elif r and _num(r.get('err')) is not None and r.get('k') in iters:
                 k = r.get('k')
                 row.update(ran_on_model=True, err_pct=_num(r.get('err')), iteration=k, pi_mult=_num(r.get('inc')))
                 t = row['threshold_pct']
@@ -83,6 +85,8 @@ def build(workdir: str, date_orig: Optional[Dict[str, str]] = None, expected: Op
                     row['status'] = NOISE
                     row['reason'] = 'ошибка %.1f %% выше порога %g %%, но не выше разброса самих точек ГДИ (%.1f %%) плюс допуск %g п.п.; решение за инженером' % (row['err_pct'], t, fl, float(tol))
                 if wk:
+                    if k == 0:
+                        row['reason'] = 'текущая модель проверена базовым прогоном'
                     row['regimes'] = _regimes(wk, ((iters.get(0) or {}).get('wells') or {}).get(w))
                 if row['status'] == BAD:
                     row['reason'] = 'ошибка %.1f %% выше порога %s %%' % (row['err_pct'], '%g' % t if t is not None else '?')

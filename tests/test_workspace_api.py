@@ -51,7 +51,7 @@ def test_add_ready_copies_and_returns_state(tmp_path, monkeypatch):
     r = c.post("/api/workspace/ready", json={"paths": [str(src)]})
     assert r.status_code == 200
     assert r.json()["results"][0]["status"] == "copied"
-    assert (project / "готовые" / "откуда.xlsx").read_bytes() == b"data"
+    assert (project / "ready" / "откуда.xlsx").read_bytes() == b"data"
     ready = next(f for f in r.json()["folders"] if f["slot"] == "ready")
     assert ready["files"] == ["откуда.xlsx"]
 

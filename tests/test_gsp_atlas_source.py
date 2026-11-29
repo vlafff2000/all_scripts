@@ -301,3 +301,15 @@ def test_season_type_can_be_overridden_by_hand_and_survives_reload(tmp_path, mon
     assert pr.store.seasons("ГСП 1", ZAKACHKA) == ["2025"] and not pr.manual_seasons()
     with pytest.raises(ValueError):
         pr.set_season_kind("Отбор", "2025", "что-то")
+
+
+def test_maps_and_presets_resolve_named_atlas_project_by_stable_id(tmp_path):
+    from pxg_core.well_presets import atlas_project_folder
+
+    pid = 'a' * 32
+    root = write_project(tmp_path / 'storage', {'production': prod()}, name='Касимовское ПХГ', pid=pid)
+    legacy = root / 'projects' / pid
+    named = legacy.with_name('Касимовское ПХГ')
+    legacy.rename(named)
+    assert atlas_project_folder(str(root), pid) == named
+    assert len(atlas_source.AtlasData(root, pid).flow_arrays()['well']) == len(prod())

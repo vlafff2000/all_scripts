@@ -25,7 +25,7 @@ from .gdi_adapt.selection import chosen_for_kit
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOOPS: Dict[str, dict] = {}
 _ids = itertools.count(1)
-KEYS = ('exe', 'model', 'workdir', 'restart', 'date', 'threshold_pct', 'max_iter', 'metric', 'wells', 'batch', 'snapshots', 'accept_formula', 'gpu', 'work_min', 'rest_min', 'work_steps', 'copy_ext', 'full_dirs')
+KEYS = ('exe', 'model', 'workdir', 'restart', 'date', 'threshold_pct', 'max_iter', 'metric', 'wells', 'batch', 'snapshots', 'accept_formula', 'gpu', 'work_min', 'rest_min', 'work_steps', 'copy_ext', 'full_dirs', 'run_mode', 'manual_group')
 
 
 def _find_data(path: str) -> str:
@@ -203,8 +203,13 @@ def start(p, folder: str, opts: dict, sel, cfg: Config) -> dict:
         raise ValueError('Не нашёл файл модели .data «%s».' % model)
     if not work:
         raise ValueError('Укажите рабочую папку: в неё копируются результаты модели и пишутся прогоны (нужно место как под RESULTS модели).')
-    if os.path.normcase(os.path.abspath(work)) == os.path.normcase(os.path.dirname(os.path.abspath(model))):
+    work = os.path.realpath(work)
+    model = os.path.realpath(model)
+    if os.path.normcase(work) == os.path.normcase(os.path.dirname(model)):
         raise ValueError('Рабочая папка не может совпадать с папкой модели: оригинал менять нельзя.')
+    if any(os.path.normcase(os.path.realpath(entry['loop'].workdir)) == os.path.normcase(work)
+           and entry['loop'].state['status'] in ('idle', 'running') for entry in LOOPS.values()):
+        raise ValueError('В этой рабочей папке уже выполняется адаптация.')
     chosen = chosen_for_kit(sel, cfg.all_dates)
     if not chosen:
         raise ValueError('Не выбрано ни одной скважины: выполните шаг 4.')
@@ -212,7 +217,10 @@ def start(p, folder: str, opts: dict, sel, cfg: Config) -> dict:
     gdis = [dataclasses.replace(g, wname=name) for name, g in chosen if not only or name in only]
     if not gdis:
         raise ValueError('После фильтра скважин не осталось исследований для расчёта.')
-    batch = bool(opts.get('batch'))
+    run_mode = str(opts.get('run_mode') or 'dates')
+    if run_mode not in ('dates', 'intervals', 'full'):
+        raise ValueError('Неизвестный режим адаптации.')
+    batch = bool(opts.get('batch')) or run_mode != 'dates'
     dates = sorted({g.date for g in gdis})
     want = str(opts.get('date') or '')
     date = next((d for d in dates if d.strftime('%Y-%m-%d') == want), dates[-1])
@@ -225,7 +233,13 @@ def start(p, folder: str, opts: dict, sel, cfg: Config) -> dict:
             well_thr[g.wname] = float(thr)
     st = autoloop.LoopSettings(threshold_pct=_num(opts.get('threshold_pct'), float, 10.0), max_iter=_num(opts.get('max_iter'), int, 3),
                                metric=str(opts.get('metric') or 'dp2'), well_threshold=well_thr,
-                               work_min=_num(opts.get('work_min'), float, 0.0), rest_min=_num(opts.get('rest_min'), float, 30.0), work_steps=_num(opts.get('work_steps'), int, 1))
+                               work_min=_num(opts.get('work_min'), float, 60.0 if run_mode != 'dates' else 0.0), rest_min=_num(opts.get('rest_min'), float, 30.0), work_steps=_num(opts.get('work_steps'), int, 1))
+    if st.max_iter < 0 or not 0 <= st.threshold_pct < float('inf') or st.metric not in ('dp2', 'regimes'):
+        raise ValueError('Задайте допустимые порог, метрику и число итераций.')
+    if not 0 <= st.work_min < float('inf') or not 0 <= st.rest_min < float('inf') or st.work_steps < 1:
+        raise ValueError('Проверьте длительность и число шагов тестового режима.')
+    if run_mode != 'dates' and st.work_min <= 0:
+        raise ValueError('Укажите положительную длительность тестового режима в минутах.')
     restart = _num(opts.get('restart'), int, None)
     from .gdi_adapt.model_phases import model_pvt
 
@@ -236,9 +250,15 @@ def start(p, folder: str, opts: dict, sel, cfg: Config) -> dict:
     gpu = tnav_run.gpu_plan(exe, opts.get('gpu') is not False)          # по умолчанию GPU включён, при отсутствии - откат на CPU с причиной
     runner = autoloop.TnavRunner(exe, work, on_job=lambda j: entry['jobs'].append(j), gpu=gpu['use'])
     snaps = None
-    if opts.get('snapshots'):
+    if run_mode == 'dates' and opts.get('snapshots'):
         snaps = load_snapshots(gdi_runs.find_snapshots(str(opts['snapshots']).strip().strip('"')))
-    if batch:
+    if run_mode != 'dates':
+        from .gdi_adapt.grouped import GroupedBatch
+
+        loop = GroupedBatch(model, work, runner, group, cfg, pvt, st, run_mode,
+                            run_mode == 'full' and bool(opts.get('manual_group')))
+        entry['batch'] = True
+    elif batch:
         loop = autoloop.AutoBatch(model, work, runner, group, cfg, pvt, st, restart, journal, snaps, bool(opts.get('accept_formula')))
         entry['batch'] = True
     else:
@@ -264,8 +284,8 @@ def start(p, folder: str, opts: dict, sel, cfg: Config) -> dict:
             return
         loop.run()
     entry['thread'] = threading.Thread(target=go, daemon=True)
-    entry['thread'].start()
     LOOPS[lid] = entry
+    entry['thread'].start()
     p.adapt = dict(p.adapt or {}, tnav={k: opts.get(k) for k in KEYS if k in opts})
     p.save(folder)
     return {'id': lid}
@@ -289,6 +309,9 @@ def status(lid: str, date: str = '') -> dict:
                 raise ValueError('Для даты %s прогонов ещё не было.' % date)
             with open(path, encoding='utf-8') as f:
                 s = json.load(f)
+            run_id = e['loop'].state.get('run_id')
+            if run_id and s.get('run_id') != run_id:
+                raise ValueError('Для даты %s прогонов ещё не было.' % date)
         s['id'] = lid
         s['job'] = None
         return s
@@ -298,6 +321,14 @@ def status(lid: str, date: str = '') -> dict:
     s['job'] = e['jobs'][-1].view() if e['jobs'] else None
     s['id'] = lid
     return s
+
+
+def manual_group(lid: str, rows: list) -> dict:
+    loop = _get(lid)['loop']
+    if not hasattr(loop, 'submit'):
+        raise ValueError('Этот цикл не поддерживает ручные групповые итерации.')
+    loop.submit(rows)
+    return {'ok': True}
 
 
 def stop(lid: str) -> dict:
@@ -350,6 +381,9 @@ def write_include(lid: str, k: int, out_dir: str, one_date: str = '') -> dict:
     loop = e['loop']
     if e.get('batch'):                                  # очередь: один include на все даты с лучшими итогами по скважинам
         lines, n = batch_include_lines(loop.state['dates'], one_date)
+        if loop.state.get('mode') in ('intervals', 'full'):
+            out_dir = loop.workdir
+            lines.insert(0, '-- Применять к той версии исходной модели, по которой выполнялась адаптация.')
         os.makedirs(out_dir, exist_ok=True)
         path = os.path.join(out_dir, 'wpimult_wdfac_batch%s.inc' % ('_' + one_date if one_date else ''))
         with open(path, 'w', encoding='utf-8') as f:

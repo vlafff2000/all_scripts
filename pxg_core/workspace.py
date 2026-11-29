@@ -15,8 +15,9 @@ import os
 import shutil
 from typing import Any, Dict, List
 
-FILE_NAME = "рабочие_папки.json"
-SUBFOLDERS = {"ready": "готовые", "exports": "выгрузки"}
+FILE_NAME = "workspace.json"
+SUBFOLDERS = {"ready": "ready", "exports": "exports"}
+_LEGACY_FOLDERS = {"ready": "готовые", "exports": "выгрузки"}
 LABELS = {"ready": "Готовые файлы", "exports": "Данные после работы с исходными данными"}
 
 
@@ -28,7 +29,10 @@ def settings_path() -> str:
 def _chosen_in_file() -> str:
     """Только явный выбор из файла (без запасного варианта из окружения). Пусто, если выбора нет или файл битый."""
     try:
-        with open(settings_path(), encoding="utf-8") as f:
+        path = settings_path()
+        if not os.path.exists(path):
+            path = os.path.join(os.path.dirname(path), "рабочие_папки.json")
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
         data = None
@@ -60,10 +64,18 @@ def save(project: str | None) -> str:
     return current
 
 
+def _slot_path(project: str, slot: str) -> str:
+    if not project:
+        return ""
+    current = os.path.join(project, SUBFOLDERS[slot])
+    legacy = os.path.join(project, _LEGACY_FOLDERS[slot])
+    return legacy if not os.path.exists(current) and os.path.isdir(legacy) else current
+
+
 def folder(slot: str) -> str:
     """Путь подпапки ('ready' или 'exports') внутри выбранного проекта; '' если проект не выбран."""
     project = load()
-    return os.path.join(project, SUBFOLDERS[slot]) if project else ""
+    return _slot_path(project, slot)
 
 
 def add_ready(paths: List[str]) -> List[Dict[str, str]]:
@@ -111,7 +123,7 @@ def project_folders() -> List[str]:
     project = load()          # читаем файл выбора один раз, чтобы все подпапки относились к одному проекту
     if not project:
         return []
-    paths = [os.path.join(project, SUBFOLDERS[slot]) for slot in SUBFOLDERS]
+    paths = [_slot_path(project, slot) for slot in SUBFOLDERS]
     return [path for path in paths if os.path.isdir(path)]
 
 
@@ -119,8 +131,8 @@ def status() -> List[Dict[str, Any]]:
     """По каждой подпапке: выбран ли проект, существует ли подпапка и какие файлы в ней (имена, без чтения содержимого)."""
     out: List[Dict[str, Any]] = []
     project = load()
-    for slot, name in SUBFOLDERS.items():
-        path = os.path.join(project, name) if project else ""
+    for slot in SUBFOLDERS:
+        path = _slot_path(project, slot)
         exists = bool(path) and os.path.isdir(path)
         try:
             files = sorted(

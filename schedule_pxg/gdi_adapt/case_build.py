@@ -174,7 +174,7 @@ def add_report_dates(files: Sequence[List[str]], extra: Sequence[datetime]) -> T
 
 def build_case(src_data: str, workdir: str, start: datetime, regimes: Dict[str, Sequence[float]], mults: Optional[list] = None,
                wells: Optional[Sequence[str]] = None, name: str = 'T', step_days: int = 1, extra_lines: Sequence[str] = (), work_min: float = 0.0,
-               rest_min: float = 30.0, work_steps: int = 1) -> dict:
+               rest_min: float = 30.0, work_steps: int = 1, prefix_only: bool = False) -> dict:
     """Пишет в workdir копию модели под тестовый прогон. Возвращает {data, include, steps, model_start, hist_rates, notes}."""
     src_data = os.path.abspath(src_data)
     src_dir = os.path.dirname(src_data)
@@ -243,7 +243,10 @@ def build_case(src_data: str, workdir: str, start: datetime, regimes: Dict[str, 
     t = nl.join(abs_includes([ln.rstrip('\r') for ln in t.split('\n')], os.path.dirname(_abs(nm, src_dir))))   # вложенные include - абсолютными путями на оригинал
     inc_name = f'sch_{name}.inc'
     prior_text = nl.join(prior)
-    sched_text, steps, rep = rr.build_test_schedule(t, start, regimes, mults, step_days, extra_lines, prior_text=prior_text,
+    if prefix_only:
+        sched_text, steps, rep = nl.join(rr.cut_schedule(t, start, preserve_mults=True)), [], {'hist_rates': {}}
+    else:
+        sched_text, steps, rep = rr.build_test_schedule(t, start, regimes, mults, step_days, extra_lines, prior_text=prior_text,
                                                        work_min=work_min, rest_min=rest_min, work_steps=work_steps)
     os.makedirs(workdir, exist_ok=True)
     with open(os.path.join(workdir, inc_name), 'w', encoding=e if e != 'utf-8-sig' else 'utf-8', newline='') as f:
@@ -373,6 +376,8 @@ def ensure_results(src_dir: str, workdir: str, progress: Optional[Callable[[int,
     todo = []
     for f in files:
         d = os.path.join(dst, os.path.relpath(f, src))
+        if os.path.exists(d) and os.path.samefile(f, d):
+            raise CaseError('RESULTS рабочей папки указывает на оригинал. Выберите отдельную папку.')
         original = os.stat(f)
         try:
             copy = os.stat(d)
