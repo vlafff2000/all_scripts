@@ -3,7 +3,9 @@ import PageHead from './PageHead'
 import AdaptResults from './AdaptResults'
 import AdaptLoop from './AdaptLoop'
 import AdaptAssessment from './AdaptAssessment'
-import { AdaptStep, AdaptTableWindow } from './AdaptStep'
+import { AdaptStep } from './AdaptStep'
+import { AdaptTableWindow } from './AdaptTableWindow'
+import type { TableAction, Decision } from './AdaptTables'
 import {
   AdaptColCheck, AdaptColumns, AdaptConfig, adaptCheckColumns, adaptCode, AdaptRequest, AdaptSelection, AdaptSettings, AdaptState, adaptKit, adaptSelect, getAdapt, getAdaptColumns, pickFile,
 } from './api'
@@ -13,13 +15,6 @@ const STRATEGIES: [string, string][] = [['andrey', 'Сохранить ΔP² Г�
 const P_UNITS: Record<string, string> = { 'kgf/cm2': 'кгс/см² (абс.)', bar: 'бар (абс.)', MPa: 'МПа (абс.)' }
 const Q_UNITS: Record<string, string> = { '10^3 m3/day': 'тыс. м³/сут', 'm3/day': 'м³/сут' }
 const num = (s: string): number | undefined => { const v = Number(s.replace(',', '.')); return s.trim() !== '' && Number.isFinite(v) ? v : undefined }
-const fmt = (x: number | null | undefined, d = 2) => (x === null || x === undefined ? '—' : x.toLocaleString('ru-RU', { maximumFractionDigits: d }))
-const STATUS: Record<string, string> = { good: 'хорошее', fair: 'удовлетворительное', bad: 'забраковано' }
-/** Решение по исследованию: 'auto' - как решила программа, 'on' - брать, 'off' - не брать. */
-type Decision = 'auto' | 'on' | 'off'
-const DECISION_TITLE: Record<Decision, string> = { auto: 'Как решила программа', on: 'Брать', off: 'Не брать' }
-const decisionOf = (m: boolean | null | undefined): Decision => (m === null || m === undefined ? 'auto' : m ? 'on' : 'off')
-
 /** Вкладка «Адаптация по ГДИ», шаг 1: подготовка. БД ГДИ → отбор исследований → комплект для тНавигатора. */
 export default function Adapt() {
   const [st, setSt] = useState<AdaptState | null>(null)
@@ -85,6 +80,11 @@ export default function Adapt() {
     if (Object.keys(cur).length) wb[well] = cur; else delete wb[well]
     upd('well_bounds', Object.keys(wb).length ? wb : null)
   }
+  const tableAction = (action: TableAction) => {
+    if (action.kind === 'bound') bound(action.well, action.field, action.index, action.value)
+    if (!busy && action.kind === 'toggle') toggle(action.well, action.on)
+    if (!busy && action.kind === 'decide') decide(action.key, action.decision)
+  }
   const makeKit = () => guard(async () => {
     const r = await adaptKit({ ...req(), out: '' })
     setKit(r.folder)
@@ -123,13 +123,7 @@ export default function Adapt() {
         {check && <div className="scroll"><table className="data-grid dense pick"><thead><tr><th>Роль</th><th>Столбец</th><th>Разобрано значений</th><th>Примеры</th></tr></thead>
           <tbody>{check.roles.map(r => <tr key={r.role} className={r.valid ? '' : 'warnrow'}><td>{r.title}</td><td>{r.col || '—'}</td><td>{r.valid} из {r.total}</td><td className="muted small">{r.examples.join(' · ')}</td></tr>)}</tbody></table>
           {check.problems.map((x, i) => <p key={i} className="note warn">{x}</p>)}</div>}
-        {!!check?.inventory.length && <AdaptTableWindow title="Исследования в исходной базе">
-          <p>{check.inventory.length} скважин, {check.inventory.reduce((sum, row) => sum + row.studies, 0)} исследований по уникальным датам.</p>
-          <div className="scroll" style={{ maxHeight: 300 }}><table className="data-grid dense">
-            <thead><tr><th>Скважина</th><th>Исследований</th></tr></thead>
-            <tbody>{check.inventory.map(row => <tr key={row.well}><td>{row.well}</td><td>{row.studies}</td></tr>)}</tbody>
-          </table></div>
-        </AdaptTableWindow>}
+        {!!check?.inventory.length && <AdaptTableWindow data={{ kind: 'inventory', rows: check.inventory }} onAction={tableAction} />}
         {colsInfo && <p className="muted small">Строк в файле: {colsInfo.rows}. Давления должны быть абсолютными.</p>}
       </AdaptStep>
 
@@ -202,38 +196,8 @@ export default function Adapt() {
           </label>
         </div>
         <p className="muted small">Для каждой модели комплект сохраняется в её служебной папке Schedule.</p>
-        <AdaptTableWindow title="Скважины">
-        <div className="scroll" style={{ maxHeight: 520 }}><table className="data-grid dense pick"><thead><tr>
-          <th /><th>Скв. БД</th><th>В модели</th><th>ГДИ в БД</th><th>Прошли</th><th>Взято</th><th>Качество</th><th>Возраст, лет</th><th>Режимов</th><th>a</th><th>b</th>
-          <th>WPIMULT от</th><th>до</th><th>D до</th><th>Примечание</th></tr></thead>
-          <tbody>{rows.map(r => {
-            const wb = cfg.well_bounds?.[r.well] || {}
-            return <tr key={r.well} className={r.include ? '' : 'dim'}>
-              <td><input type="checkbox" checked={r.include} disabled={busy || !r.date || !r.model} onChange={e => toggle(r.well, e.target.checked)} aria-label="Адаптировать скважину" /></td>
-              <td>{r.well}</td><td>{r.model || '—'}</td><td>{r.n_studies}</td><td>{r.n_usable}</td><td>{r.date || '—'}</td><td>{STATUS[r.status] || ''}</td>
-              <td>{fmt(r.age_years, 1)}</td><td>{r.n_regimes || ''}</td><td>{fmt(r.a, 4)}</td><td>{fmt(r.b, 5)}</td>
-              <td><input style={{ width: 70 }} defaultValue={wb.pi_mult_bounds?.[0] ?? ''} placeholder={String(pm[0])} onBlur={e => bound(r.well, 'pi_mult_bounds', 0, e.target.value)} /></td>
-              <td><input style={{ width: 70 }} defaultValue={wb.pi_mult_bounds?.[1] ?? ''} placeholder={String(pm[1])} onBlur={e => bound(r.well, 'pi_mult_bounds', 1, e.target.value)} /></td>
-              <td><input style={{ width: 80 }} defaultValue={wb.dfac_bounds?.[1] ?? ''} placeholder={String(dm[1])} onBlur={e => bound(r.well, 'dfac_bounds', 1, e.target.value)} /></td>
-              <td className="muted small">{r.note}</td></tr>
-          })}</tbody></table></div>
-        </AdaptTableWindow>
-        <AdaptTableWindow title="Исследования ГДИ">
-        <p className="muted small">Что решила программа, и почему. Выберите для каждого исследования: брать, не брать или оставить решение программы. Исследование, которое программа забраковала, можно взять вручную: замечание останется в таблице.</p>
-        <div className="scroll" style={{ maxHeight: 420 }}><table className="data-grid dense pick"><thead><tr>
-          <th>Скв. БД</th><th>В модели</th><th>Дата</th><th>Качество (программа)</th><th>Замечание программы</th><th>Решение инженера</th><th>В расчёте</th><th>Режимов</th><th>a</th><th>b</th></tr></thead>
-          <tbody>{sel.studies.map(s => {
-            const d = decisionOf(s.manual)
-            return <tr key={s.key} className={s.selected ? '' : 'dim'}>
-              <td>{s.well}</td><td>{s.model || '—'}</td><td>{s.date}</td><td>{STATUS[s.status] || s.status}</td>
-              <td className="muted small">{[s.reasons, s.warnings].filter(Boolean).join('; ') || '—'}</td>
-              <td><select value={d} disabled={busy} onChange={e => decide(s.key, e.target.value as Decision)} aria-label="Решение по исследованию">
-                {(Object.keys(DECISION_TITLE) as Decision[]).map(k => <option key={k} value={k}>{DECISION_TITLE[k]}</option>)}</select>
-                {d !== 'auto' && <span className="muted small"> вручную</span>}</td>
-              <td className={s.selected ? 'ok' : ''}>{s.selected ? 'да' : 'нет'}</td>
-              <td>{s.n_regimes}</td><td>{fmt(s.a, 4)}</td><td>{fmt(s.b, 5)}</td></tr>
-          })}</tbody></table></div>
-        </AdaptTableWindow>
+        <AdaptTableWindow data={{ kind: 'wells', rows, bounds: cfg.well_bounds, pm, dm, busy }} onAction={tableAction} />
+        <AdaptTableWindow data={{ kind: 'studies', rows: sel.studies, busy }} onAction={tableAction} />
         {sel.model_only.length > 0 && <p className="muted small">В модели есть, а исследований нет: {sel.model_only.slice(0, 60).join(', ')}{sel.model_only.length > 60 ? ' …' : ''}</p>}
       </AdaptStep>}
       <AdaptStep title="5. Оценка текущей настройки модели" help="ГДМ читает исходный RSM и сравнивает отклик текущей модели с ГДИ. Проверьте ошибки и причины пропуска, затем отметьте скважины для настройки.">
