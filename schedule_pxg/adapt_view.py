@@ -249,7 +249,7 @@ FILES = {"inc": "wpimult_wdfac.inc", "xlsx": "report.xlsx", "csv": "results.csv"
 
 def recompute(p: Project, body: dict) -> dict:
     conf = {k: v for k, v in (body.get("config") or {}).items() if k in _CONFIG_KEYS}
-    v = runs.recompute(str(body.get("kit") or "").strip().strip('"'), str(body.get("snapshots") or ""), conf, p.well_group)
+    v = runs.recompute(str(body.get("kit") or "").strip().strip('"'), str(body.get("snapshots") or ""), conf, p.well_group, source=str(body.get("source") or "snapshots"))
     p.adapt["kit"] = str(body.get("kit") or "").strip().strip('"')
     return v
 

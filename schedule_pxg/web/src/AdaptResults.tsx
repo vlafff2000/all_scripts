@@ -86,6 +86,7 @@ function PeriodSel({ value, onChange, anchor }: { value: Period; onChange: (p: P
 /** Шаг 5 вкладки «Адаптация по ГДИ»: результаты прогона. Снимки из тНавигатора → пересчёт без него → таблица, графики, группы. */
 export default function AdaptResults({ kit, config }: { kit: string; config: Partial<AdaptConfig> }) {
   const [snap, setSnap] = useState('')
+  const [source, setSource] = useState<'model' | 'snapshots'>('model')
   const [runs, setRuns] = useState<AdaptRun[]>([])
   const [viewAll, setView] = useState<AdaptView | null>(null)
   const tabFilter = useTabFilter('adapt')
@@ -107,7 +108,7 @@ export default function AdaptResults({ kit, config }: { kit: string; config: Par
   const show = (v: AdaptView) => { setView(v); setWell(v.rows[0] ? id(v.rows[0]) : ''); lastAdaptRun.set(v.run_dir) }
 
   const pick = () => guard(async () => { const r = await pickFile(snap || kit); if (r.path) setSnap(r.path) })
-  const calc = () => guard(async () => { show(await adaptRecompute(kit, snap || kit, config)); await reload() })
+  const calc = () => guard(async () => { show(await adaptRecompute(kit, snap || kit, config, source)); await reload() })
   const open = (d: string) => guard(async () => show(await adaptRun(d)))
 
   const rows = useMemo(() => {
@@ -184,10 +185,11 @@ export default function AdaptResults({ kit, config }: { kit: string; config: Par
   return (
     <section className="card">
       <div className="step-head"><span className="step-n">+</span><h2>Результаты расчёта по формуле</h2></div>
-      <p className="lead">Когда код отработал в тНавигаторе (шаг 5), укажите созданный им <code>snapshots.pkl</code> или папку <code>runs</code>; по умолчанию берётся самый свежий. Дальше настройки сверху можно менять и пересчитывать здесь, без тНавигатора.</p>
+      <p className="lead">Расчёт использует выбранные исследования и данные исходной модели на ближайшем пригодном шаге. При чтении напрямую нужна сводка RSM с векторами по соединениям.</p>
+      <div className="row"><label>Источник данных модели <select value={source} onChange={e => setSource(e.target.value as 'model' | 'snapshots')}><option value="model">Прочитать RSM модели автоматически</option><option value="snapshots">Снимки tNavigator</option></select></label></div>
       <div className="row">
-        <label className="grow">Снимки модели<input value={snap} onChange={e => setSnap(e.target.value)} placeholder={kit ? kit + ' (самый свежий snapshots.pkl)' : 'Сначала подготовьте комплект'} /></label>
-        <button onClick={pick} disabled={busy || !kit}>Выбрать файл</button>
+        {source === 'snapshots' && <><label className="grow">Снимки модели<input value={snap} onChange={e => setSnap(e.target.value)} placeholder={kit ? kit + ' (самый свежий snapshots.pkl)' : 'Сначала подготовьте комплект'} /></label>
+        <button onClick={pick} disabled={busy || !kit}>Выбрать файл</button></>}
         <button className="primary" onClick={calc} disabled={busy || !kit}>Пересчитать</button>
         {runs.length > 0 && <label>Прошлые запуски<select value="" onChange={e => e.target.value && open(e.target.value)}>
           <option value="">— открыть —</option>{runs.filter(r => r.has_results).map(r => <option key={r.dir} value={r.dir}>{r.name}</option>)}</select></label>}

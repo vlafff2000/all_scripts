@@ -312,7 +312,7 @@ export interface AdaptView {
   groups: AdaptGroupRow[]
 }
 export interface AdaptRun { dir: string; name: string; has_snapshots: boolean; has_results: boolean; has_inc: boolean }
-export const adaptRecompute = (kit: string, snapshots: string, config: Partial<AdaptConfig>) => call<AdaptView>('/api/adapt/recompute', post({ kit, snapshots, config }))
+export const adaptRecompute = (kit: string, snapshots: string, config: Partial<AdaptConfig>, source: 'snapshots' | 'model' = 'snapshots') => call<AdaptView>('/api/adapt/recompute', post({ kit, snapshots, config, source }))
 export const adaptRuns = (kit: string) => call<{ runs: AdaptRun[] }>('/api/adapt/runs?' + new URLSearchParams({ kit }))
 export const adaptRun = (dir: string) => call<AdaptView>('/api/adapt/run?' + new URLSearchParams({ dir }))
 export interface AdaptColCheck { ok: boolean; rows: number; problems: string[]; roles: { role: string; title: string; col: string; total: number; valid: number; examples: string[] }[] }
