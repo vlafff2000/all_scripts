@@ -510,3 +510,27 @@ def rsm_for_date(case, t0):
     finally:
         START = old
     return os.path.join(os.path.dirname(case['data']), 'BASE.RSM')
+
+
+def test_response_correction_learns_cross_effects_from_model_runs():
+    import pytest
+    import math
+    import numpy as np
+
+    settings = al.LoopSettings(step_limit=4)
+    bounds = ((0.01, 100), (1e-8, 1))
+    jacobian = np.array([[-0.8, 0.3], [-0.4, 0.6]])
+    base = {'inc': 2.0, 'd': 1e-4}
+
+    def observation(log_change):
+        output = jacobian @ np.asarray(log_change)
+        return ({'inc': base['inc'] * math.exp(log_change[0]), 'd': base['d'] * math.exp(log_change[1])},
+                {'a_model': 2 * math.exp(output[0]), 'b_model': 3 * math.exp(output[1])})
+
+    wanted = np.array([0.2, -0.1])
+    targets = jacobian @ wanted
+    row = {'a_model': 2, 'b_model': 3, 'a_gdi': 2 * math.exp(targets[0]), 'b_gdi': 3 * math.exp(targets[1])}
+    history = [observation([0.3, 0.0]), observation([0.0, 0.2])]
+    result = al.response_correction(base, row, history, settings, bounds)
+    assert result['inc'] == pytest.approx(base['inc'] * math.exp(wanted[0]))
+    assert result['d'] == pytest.approx(base['d'] * math.exp(wanted[1]))
