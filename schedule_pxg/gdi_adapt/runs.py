@@ -106,12 +106,17 @@ def find_snapshots(path: str) -> str:
     path = str(path or "").strip().strip('"')
     if os.path.isfile(path):
         return path
-    best = ""
-    for root, _dirs, files in os.walk(path) if os.path.isdir(path) else []:
-        if "snapshots.pkl" in files and root.count(os.sep) - path.count(os.sep) <= 3:
-            p = os.path.join(root, "snapshots.pkl")
-            if not best or os.path.getmtime(p) > os.path.getmtime(best):
-                best = p
+    candidates = []
+    for root, dirs, files in os.walk(path, followlinks=False) if os.path.isdir(path) else []:
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
+        for name in files:
+            if name.casefold() == "snapshots.pkl":
+                candidate = os.path.join(root, name)
+                try:
+                    candidates.append((os.stat(candidate).st_mtime_ns, candidate))
+                except OSError:
+                    continue
+    best = max(candidates, default=(0, ""))[1]
     if not best:
         raise ValueError("В «%s» нет snapshots.pkl. Его создаёт code.py в тНавигаторе (папка runs/<дата_время>)." % path)
     return best
