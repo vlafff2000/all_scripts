@@ -118,12 +118,11 @@ def find_snapshots(path: str) -> str:
 
 
 def recompute(kit: str, snapshots: str, settings: Optional[dict] = None, well_group: Optional[Dict[str, str]] = None,
-              progress: Optional[Callable[[int, int], None]] = None, workers: Optional[int] = None) -> dict:
+              progress: Optional[Callable[[int, int], None]] = None, workers: Optional[int] = None, source: str = "snapshots") -> dict:
     """Пересчёт по снимкам модели без тНавигатора; результат пишется в <комплект>/runs/<дата_время>/results.json.
     progress(готово, всего) - по скважинам; workers по умолчанию min(ядра, 8)."""
     if not os.path.isfile(os.path.join(kit or "", "all_gdi.xlsx")):
         raise ValueError("«%s» не похоже на комплект (нет all_gdi.xlsx). Подготовьте комплект кнопкой выше." % kit)
-    snaps = load_snapshots(find_snapshots(snapshots))
     saved = {}
     try:        # режим «все даты» задан при подготовке комплекта (в all_gdi.xlsx несколько дат), настройки экрана его могут не нести
         with open(os.path.join(kit, "config.json"), encoding="utf-8") as f:
@@ -132,7 +131,17 @@ def recompute(kit: str, snapshots: str, settings: Optional[dict] = None, well_gr
         pass
     settings = {k: v for k, v in (settings or {}).items() if k not in ("phase_model_file", "phase_results_path") or v}
     cfg = kit_config({**saved, **settings, "make_png": False, "save_snapshots": False})
-    out = run(cfg, kit, SnapshotProvider(snaps), progress=progress,
+    if source == 'model':
+        from .rsm_provider import RsmProvider
+        model = cfg.path('phase_model_file', kit) if cfg.phase_model_file else ''
+        if not model:
+            raise ValueError('Укажите файл модели .data при подготовке комплекта.')
+        provider = RsmProvider(model, cfg.max_step_shift_days)
+    elif source == 'snapshots':
+        provider = SnapshotProvider(load_snapshots(find_snapshots(snapshots)))
+    else:
+        raise ValueError('Неизвестный источник данных модели.')
+    out = run(cfg, kit, provider, progress=progress,
               workers=default_workers() if workers is None else max(1, int(workers)))
     return _finish(out, well_group or {})
 

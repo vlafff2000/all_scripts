@@ -340,3 +340,32 @@ def test_manual_study_history_for_all_dates():
     dates = [g.date.year for _, g in selection.chosen_for_kit(sel, all_dates=True)]
     assert dates == [2019, 2022, 2024]
     assert selection.select(studies, Config.load(None), selection.Settings(), model=["33"]).manual == 0
+
+
+def test_rsm_provider_reads_original_without_copy(tmp_path):
+    import datetime as dt
+    import hashlib
+    from types import SimpleNamespace
+    from schedule_pxg.gdi_adapt.rsm_provider import RsmProvider
+    from schedule_pxg.gdi_adapt.errors import ModelDataError
+    from tests.test_gdi_adapt_regime_run import make_rsm
+
+    deck = tmp_path / 'BASE.DATA'
+    deck.write_text('RUNSPEC\nMETRIC\nSTART\n 1 JAN 1990 /\nSCHEDULE\n')
+    run = tmp_path / 'RESULTS' / 'BASE'
+    run.mkdir(parents=True)
+    (run / 'result.EGRID').touch()
+    rsm = run / 'result.RSM'
+    make_rsm(str(rsm))
+    before = hashlib.sha256(rsm.read_bytes()).hexdigest()
+    provider = RsmProvider(str(deck), 2)
+    date = dt.datetime(1990, 1, 1) + dt.timedelta(days=13076, hours=12)
+    snap = provider(SimpleNamespace(wname='295', date=date))
+    assert snap.connections == ['1 1 4', '1 1 5'] and snap.substituted
+    assert abs(snap.shift_days) == .5 and snap.wgpr > 0
+    with pytest.raises(ModelDataError, match='нет WBP'):
+        provider(SimpleNamespace(wname='missing', date=date))
+    with pytest.raises(ModelDataError, match='нет пригодного шага'):
+        provider(SimpleNamespace(wname='295', date=dt.datetime(2050, 1, 1)))
+    assert hashlib.sha256(rsm.read_bytes()).hexdigest() == before
+    assert sorted(p.name for p in run.iterdir()) == ['result.EGRID', 'result.RSM']
