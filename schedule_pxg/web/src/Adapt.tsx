@@ -203,7 +203,7 @@ export default function Adapt() {
       <AdaptStep title="5. Оценка текущей настройки модели" help="ГДМ читает сохранённую сводку расчёта. Проверка при дебитах ГДИ требует векторов по соединениям. Если сохранены только скважинные векторы, выберите «Депрессия при дебите модели».">
         <AdaptAssessment request={req} available={!!sel?.counts.included} excluded={overrides} toggle={toggle} />
       </AdaptStep>
-      <AdaptStep title="6. Запуск и результаты автоцикла" help="Проверьте пути к модели и tNavigator. Здесь видны ход расчёта, результаты и итоговый include с мультами.">
+      <AdaptStep lazy title="6. Запуск и результаты автоцикла" help="Проверьте пути к модели и tNavigator. Здесь видны ход расчёта, результаты и итоговый include с мультами.">
         <AdaptLoop req={req} wells={(sel?.rows || []).filter(r => r.include).map(r => r.model)} kit={kit} />
       </AdaptStep>
       <AdaptStep title="7. Расчёт по формуле и экспорт" help="Выберите автоматическое чтение RSM или ранее полученные снимки. Ниже доступны графики и выгрузка результатов.">

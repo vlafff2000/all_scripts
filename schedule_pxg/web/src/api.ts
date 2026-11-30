@@ -464,8 +464,11 @@ export interface LoopState extends RestartStatus {
   job: { status: string; step: number; seconds: number; error: string; log_tail: string } | null
 }
 export interface LoopDefaults { model: string; exe: string; workdir: string; snapshots: string; free_gb: number | null; results_gb: number | null; work_exists: boolean }
-export interface LoopInfo { saved: Partial<LoopOpts>; candidates: string[]; defaults: LoopDefaults; loops: { id: string; status: string; date: string; wells: string[]; iterations: number }[] }
+export interface ExecutableSearch { status: 'idle' | 'running' | 'stopping' | 'cancelled' | 'done' | 'failed'; candidates: string[]; error: string }
+export interface LoopInfo { search: ExecutableSearch; saved: Partial<LoopOpts>; candidates: string[]; defaults: LoopDefaults; loops: { id: string; status: string; date: string; wells: string[]; iterations: number }[] }
 export const getLoopInfo = () => call<LoopInfo>('/api/adapt/loop')
+export const getLoopExecutables = () => call<ExecutableSearch>('/api/adapt/loop/executables')
+export const controlLoopExecutables = (action: 'start' | 'stop') => call<ExecutableSearch>('/api/adapt/loop/executables', post({ action }))
 export const startLoop = (b: AdaptRequest, loop: Partial<LoopOpts>) => call<{ id: string }>('/api/adapt/loop/start', post({ ...b, loop }))
 export interface BatchDate { date: string; wells: string[]; status: 'queued' | 'running' | 'done' | 'accepted' | 'skipped' | 'failed'; runs: number; message?: string
   results: Record<string, { err: number | null; inc: number; d: number | null; k: number; source: string }> }

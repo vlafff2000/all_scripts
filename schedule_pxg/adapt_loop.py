@@ -97,7 +97,9 @@ def defaults(p, folder: str) -> dict:
     decks = list(dict.fromkeys(path for path in selected if is_data_path(path) and os.path.isfile(path)))
     catalog_model = decks[0] if len(decks) == 1 else ''
     model = str(saved.get('model') or '') or catalog_model or _find_data(res)
-    exe = str(saved.get('exe') or '') or next(iter(tnav_run.find_exe()), '')
+    known = tnav_run.quick_executables()
+    known += tnav_run.executable_search()['candidates']
+    exe = str(saved.get('exe') or '') or next(iter(known), '')
     work = str(saved.get('workdir') or '') or (os.path.join(model_schedule_folder(model), 'gdi_runs') if model else os.path.join(folder, 'adapt_work'))
     snaps = ''
     if a.get('kit'):
@@ -157,7 +159,13 @@ def info(p, folder: str = '') -> dict:
         _restore(auto['workdir'])
         if not LOOPS and folder and not saved.get('workdir'):
             _restore(os.path.join(folder, 'adapt_work'))
-    return {'saved': saved, 'candidates': tnav_run.find_exe(saved.get('exe', '')), 'defaults': auto,
+    search = tnav_run.executable_search()
+    if search['status'] == 'idle':
+        search = tnav_run.executable_search(start=True)
+    candidates = list(dict.fromkeys(tnav_run.quick_executables(saved.get('exe', '')) + search['candidates']))
+    if not auto['exe'] and candidates:
+        auto['exe'] = candidates[0]
+    return {'saved': saved, 'candidates': candidates, 'search': search, 'defaults': auto,
             'loops': [dict(id=i, **_brief(v)) for i, v in LOOPS.items()]}
 
 

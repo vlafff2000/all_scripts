@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import AdaptDashboard from './AdaptDashboard'
 import { Tables } from '../../../pxg_core/web-ui/table/Tables'
 import { tableOf } from '../../../pxg_core/web-ui/table/tableBuild'
-import { AdaptRequest, AdaptVerify, BatchState, adaptVerify, LoopInfo, LoopOpts, LoopState, getLoopInfo, getLoopStatus, loopInclude, pickFile, pickFolder, startLoop, stopLoop, submitLoopMultipliers } from './api'
+import { AdaptRequest, AdaptVerify, BatchState, adaptVerify, LoopInfo, LoopOpts, LoopState, getLoopInfo, getLoopExecutables, controlLoopExecutables, getLoopStatus, loopInclude, pickFile, pickFolder, startLoop, stopLoop, submitLoopMultipliers } from './api'
 
 const fmt = (x: number | null | undefined, d = 2) => (x === null || x === undefined ? '—' : x.toLocaleString('ru-RU', { maximumFractionDigits: d }))
 const STATUS: Record<string, string> = { idle: 'не запущен', running: 'идёт', done: 'завершён', failed: 'ошибка', cancelled: 'остановлен' }
@@ -25,6 +25,18 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
   const upd = <K extends keyof LoopOpts>(k: K, v: LoopOpts[K]) => setO(x => ({ ...x, [k]: v }))
 
   useEffect(() => { getLoopInfo().then(i => { setInfo(i); setO(x => ({ ...x, ...i.saved, exe: i.saved.exe || '', model: i.saved.model || '', workdir: i.saved.workdir || '' })); const run = i.loops[i.loops.length - 1]; if (run) setId(run.id) }).catch(e => setMsg((e as Error).message)) }, [])
+  useEffect(() => {
+    if (info?.search.status !== 'running' && info?.search.status !== 'stopping') return
+    let alive = true
+    const timer = window.setInterval(() => {
+      getLoopExecutables().then(search => {
+        if (!alive) return
+        setInfo(old => old ? { ...old, search, candidates: [...new Set([...old.candidates, ...search.candidates])],
+          defaults: { ...old.defaults, exe: old.defaults.exe || search.candidates[0] || '' } } : old)
+      }).catch(() => undefined)
+    }, 3000)
+    return () => { alive = false; window.clearInterval(timer) }
+  }, [info?.search.status])
   useEffect(() => {
     window.clearInterval(timer.current)
     if (!id) return
@@ -69,7 +81,7 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
       <ul className="small" style={{ margin: '4px 0 10px', paddingLeft: 18 }}>
         <li>Скважин в расчёте: <b>{wells.length}</b> (из шага 4)</li>
         <li>Модель: <b>{eff.model || 'не найдена'}</b>{!o.model && d?.model ? ' (определена в проекте)' : ''}</li>
-        <li>tNavigator: <b>{eff.exe || 'не найден'}</b></li>
+        <li>tNavigator: <b>{eff.exe || (info?.search.status === 'running' ? 'поиск выполняется' : 'не найден')}</b></li>
         <li>Рабочая папка: <b>{eff.workdir}</b>{d?.work_exists ? ' (копия результатов уже есть)' : d?.results_gb ? ' (один раз скопируются результаты модели ≈ ' + fmt(d.results_gb, 0) + ' ГБ' + (d.free_gb !== null && d.free_gb !== undefined ? ', свободно ' + fmt(d.free_gb, 0) + ' ГБ' : '') + ')' : ''}</li>
         <li>Порог ошибки: {fmt(Number(o.threshold_pct), 1)} %</li>
       </ul>
@@ -121,6 +133,13 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
             <datalist id="tnav-exe">{(info?.candidates || []).map(c => <option key={c} value={c} />)}</datalist></label>
           <button disabled={busy} onClick={() => guard(async () => { const r = await pickFile(eff.exe); if (r.path) upd('exe', r.path) })}>Выбрать…</button>
         </div>
+        {info && <div className="row">
+          {(info.search.status === 'running' || info.search.status === 'stopping')
+            ? <><span className="muted small">{info.search.status === 'stopping' ? 'Остановка поиска…' : 'Поиск tNavigator продолжается в фоне. Можно выбрать файл вручную.'}</span>
+                <button type="button" disabled={info.search.status === 'stopping'} onClick={() => controlLoopExecutables('stop').then(search => setInfo(old => old ? { ...old, search } : old)).catch(e => setMsg((e as Error).message))}>Остановить поиск</button></>
+            : <button type="button" onClick={() => controlLoopExecutables('start').then(search => setInfo(old => old ? { ...old, search } : old)).catch(e => setMsg((e as Error).message))}>Найти версии tNavigator</button>}
+        </div>}
+        {info?.search.status === 'failed' && <p className="note warn">Поиск tNavigator завершился с ошибкой: {info.search.error}. Укажите файл вручную.</p>}
         <div className="row">
           <label className="grow">Модель (.data), оригинал только читается
             <input value={o.model || ''} onChange={e => upd('model', e.target.value)} placeholder={d?.model || 'Путь к файлу .data модели'} /></label>

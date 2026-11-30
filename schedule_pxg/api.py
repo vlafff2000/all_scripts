@@ -1465,6 +1465,17 @@ async def adapt_loop_info(request: Request):
     return JSONResponse(await run_in_threadpool(lambda: adapt_loop.info(_project(), FOLDER)))
 
 
+async def adapt_executables(request: Request):
+    from .gdi_adapt import tnav_run
+    if request.method == 'POST':
+        body = await request.json()
+        action = body.get('action')
+        if action not in ('start', 'stop'):
+            return _err('Неизвестная команда поиска.')
+        return JSONResponse(tnav_run.executable_search(start=action == 'start', stop=action == 'stop'))
+    return JSONResponse(tnav_run.executable_search())
+
+
 async def adapt_assessment(request: Request):
     from .gdi_adapt.assessment import assess
     from .gdi_adapt.model_phases import deck_path
@@ -1814,6 +1825,7 @@ def build_app() -> Starlette:
         Route("/api/adapt/recompute", adapt_recompute, methods=["POST"]),
         Route("/api/adapt/code", adapt_code),
         Route("/api/adapt/loop", adapt_loop_info),
+        Route("/api/adapt/loop/executables", adapt_executables, methods=["GET", "POST"]),
         Route("/api/adapt/assessment", adapt_assessment, methods=["POST"]),
         Route("/api/adapt/loop/start", adapt_loop_start, methods=["POST"]),
         Route("/api/adapt/loop/status", adapt_loop_status),

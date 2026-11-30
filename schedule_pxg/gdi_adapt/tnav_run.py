@@ -23,7 +23,7 @@ JOBS: Dict[str, 'Job'] = {}
 _STEP = re.compile(r'(?:Reading data for step|At step)\s+(\d+)')
 
 
-def find_exe(hint: str = '') -> List[str]:
+def find_exe(hint: str = '', on_found: Optional[Callable[[str], None]] = None, cancel: Optional[threading.Event] = None) -> List[str]:
     """Найти установки на локальных дисках и доступных точках монтирования."""
     out, seen = [], set()
 
@@ -35,6 +35,8 @@ def find_exe(hint: str = '') -> List[str]:
         if key not in seen:
             seen.add(key)
             out.append(path)
+            if on_found:
+                on_found(path)
 
     add(hint)
     add(os.environ.get('TNAV_EXE', ''))
@@ -52,6 +54,8 @@ def find_exe(hint: str = '') -> List[str]:
     skip = {'windows', '$recycle.bin', 'system volume information', 'node_modules', '.git'}
     for root in roots:
         for folder, dirs, files in os.walk(root, onerror=lambda _: None, followlinks=False):
+            if cancel and cancel.is_set():
+                return out
             if os.name != 'nt' and os.path.abspath(folder) == os.path.abspath(os.sep):
                 dirs[:] = [d for d in dirs if d not in ('proc', 'sys', 'dev')]
             dirs[:] = [d for d in dirs if d.casefold() not in skip
@@ -68,6 +72,55 @@ def find_exe(hint: str = '') -> List[str]:
                     add(path)
     return out
 
+
+
+_search_lock = threading.Lock()
+_search_state = {'status': 'idle', 'candidates': [], 'error': ''}
+_search_cancel = threading.Event()
+
+
+def quick_executables(hint: str = '') -> List[str]:
+    """Пути, которые можно проверить без обхода файловой системы."""
+    found, seen = [], set()
+    for path in [hint, os.environ.get('TNAV_EXE', ''),
+                 *(shutil.which(name) for name in ('tNavigator.exe', 'tNavigator-con', 'tNavigator'))]:
+        if not path or not os.path.isfile(path):
+            continue
+        path = os.path.abspath(path)
+        key = os.path.normcase(os.path.realpath(path))
+        if key not in seen:
+            found.append(path)
+            seen.add(key)
+    return found
+
+
+def executable_search(start: bool = False, stop: bool = False) -> dict:
+    """Один фоновый обход дисков на процесс, найденные пути доступны по мере поиска."""
+    with _search_lock:
+        if stop and _search_state['status'] == 'running':
+            _search_cancel.set()
+            _search_state['status'] = 'stopping'
+        if start and _search_state['status'] in ('idle', 'done', 'failed', 'cancelled'):
+            _search_cancel.clear()
+            _search_state.update(status='running', candidates=[], error='')
+
+            def add(path):
+                with _search_lock:
+                    if path not in _search_state['candidates']:
+                        _search_state['candidates'].append(path)
+
+            def run():
+                try:
+                    find_exe(on_found=add, cancel=_search_cancel)
+                except Exception as exc:
+                    with _search_lock:
+                        _search_state.update(status='failed', error=str(exc))
+                else:
+                    with _search_lock:
+                        _search_state['status'] = 'cancelled' if _search_cancel.is_set() else 'done'
+
+            threading.Thread(target=run, name='tnavigator-search', daemon=True).start()
+        return dict(_search_state, candidates=list(_search_state['candidates']))
 
 def exe_problem(exe: str) -> str:
     """Почему файл нельзя запустить как tNavigator (пусто - можно). На Windows файл должен быть программой (заголовок MZ):
