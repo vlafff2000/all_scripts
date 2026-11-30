@@ -258,13 +258,13 @@ def start(p, folder: str, opts: dict, sel, cfg: Config) -> dict:
     gpu = tnav_run.gpu_plan(exe, opts.get('gpu') is not False)          # по умолчанию GPU включён, при отсутствии - откат на CPU с причиной
     runner = autoloop.TnavRunner(exe, work, on_job=lambda j: entry['jobs'].append(j), gpu=gpu['use'])
     snaps = None
-    if run_mode == 'dates' and opts.get('snapshots'):
+    if opts.get('snapshots'):
         snaps = load_snapshots(gdi_runs.find_snapshots(str(opts['snapshots']).strip().strip('"')))
     if run_mode != 'dates':
         from .gdi_adapt.grouped import GroupedBatch
 
         loop = GroupedBatch(model, work, runner, group, cfg, pvt, st, run_mode,
-                            run_mode == 'full' and bool(opts.get('manual_group')))
+                            run_mode == 'full' and bool(opts.get('manual_group')), snapshots=snaps)
         entry['batch'] = True
     elif batch:
         loop = autoloop.AutoBatch(model, work, runner, group, cfg, pvt, st, restart, journal, snaps, bool(opts.get('accept_formula')))

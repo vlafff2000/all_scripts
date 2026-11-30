@@ -67,8 +67,12 @@ def test_group_uses_relative_increments_for_repeated_well(tmp_path):
     assert 'W1\t3.00000000e+00' in text and 'W1\t4.00000000e+00' in text
 
 
-@pytest.mark.parametrize(('manual', 'refine', 'invalid'), [(False, False, False), (True, False, False), (False, True, False), (False, True, 2), (False, True, 3)])
-def test_group_batch_retries_only_above_threshold(tmp_path, monkeypatch, manual, refine, invalid):
+@pytest.mark.parametrize(('manual', 'refine', 'invalid', 'mode', 'with_snapshots'), [
+    (False, False, False, 'full', False), (True, False, False, 'full', False),
+    (False, True, False, 'full', False), (False, True, 2, 'full', False), (False, True, 3, 'full', False),
+    (False, False, False, 'full', True), (False, False, False, 'intervals', True),
+])
+def test_group_batch_retries_only_above_threshold(tmp_path, monkeypatch, manual, refine, invalid, mode, with_snapshots):
     import json
     import threading
 
@@ -89,8 +93,8 @@ def test_group_batch_retries_only_above_threshold(tmp_path, monkeypatch, manual,
         def read(self, *args):
             return [], 'нет куба'
 
-        def attach(self, *args):
-            pass
+        def attach(self, snap, *args):
+            snap.attached = True
 
     calls = []
 
@@ -101,9 +105,18 @@ def test_group_batch_retries_only_above_threshold(tmp_path, monkeypatch, manual,
 
     monkeypatch.setattr(grouped, 'ModelCells', Cells)
     monkeypatch.setattr(grouped, 'parse_rsm', int)
-    monkeypatch.setattr(grouped.rr, 'snapshot_with_fallback', lambda *args: object())
+    snap = SimpleNamespace(source='ручной снимок')
+    fallback_calls = []
+    def fallback(_series, well, *_args):
+        fallback_calls.append(well)
+        return SimpleNamespace(source='RSM')
+    monkeypatch.setattr(grouped.rr, 'snapshot_with_fallback', fallback)
     monkeypatch.setattr(grouped, 'assess_snapshot', lambda *args: ['диагностика'])
-    monkeypatch.setattr(grouped.al, 'adapt_well', lambda *args: SimpleNamespace(pi_mult=2, d=3))
+    used = []
+    def adapt(gdi, snapshot, *_args):
+        used.append((gdi.wname, snapshot.source, snapshot.attached))
+        return SimpleNamespace(pi_mult=2, d=3)
+    monkeypatch.setattr(grouped.al, 'adapt_well', adapt)
     def model_regimes(series, steps, model_start):
         well = steps[0].well
         errors = [25, 5.5, 1.5] if refine else [25, 5]
@@ -119,8 +132,9 @@ def test_group_batch_retries_only_above_threshold(tmp_path, monkeypatch, manual,
     cfg = SimpleNamespace(max_step_shift_days=30, ab_q_units='10^3 m3/day',
                           bounds_for=lambda well: ((0.1, 10), (0, 10)))
     work = tmp_path / 'work'
+    snapshots = {'W2@2014-01-14': snap, 'W2@2014-01-13': SimpleNamespace(source='другая дата')} if with_snapshots else None
     batch = grouped.GroupedBatch(str(root / 'BASE.DATA'), str(work), Runner(), studies, cfg,
-                                 None, settings, 'full', manual)
+                                 None, settings, mode, manual, snapshots=snapshots)
     if refine and not invalid:
         original_replace = Path.replace
         attempts = []
@@ -150,6 +164,10 @@ def test_group_batch_retries_only_above_threshold(tmp_path, monkeypatch, manual,
     else:
         batch.run()
     assert batch.state['status'] == 'done', batch.state['stop_reason']
+    if with_snapshots:
+        assert ('W2', 'ручной снимок', True) in used
+        assert 'W2' not in fallback_calls and not hasattr(snap, 'attached')
+        assert 'W1' in fallback_calls
     assert [call[0] for call in calls] == [5] * (3 if refine and invalid != 2 else 2)
     assert set(calls[0][1]) == {day(10), day(14)} and set(calls[1][1]) == {day(14)}
     assert '111.0' not in calls[1][2] and '30 JAN' not in calls[1][2]

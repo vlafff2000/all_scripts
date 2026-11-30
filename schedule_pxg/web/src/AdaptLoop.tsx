@@ -163,17 +163,18 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
           <label>Мера<select value={o.metric} onChange={e => upd('metric', e.target.value as 'regimes' | 'dp2')}>
             {Object.entries(METRIC).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
           {mode === 'dates' && <label>Одна дата (пусто — все)<input style={{ width: 130 }} value={o.date || ''} onChange={e => { upd('date', e.target.value); upd('batch', !e.target.value) }} placeholder="ГГГГ-ММ-ДД" /></label>}
-          {mode !== 'dates' && <label>Работа на режиме, мин <input type="number" min={1} step="any" value={o.work_min ?? 60} onChange={e => upd('work_min', Number(e.target.value))} /></label>}
-          {mode !== 'dates' && <label>Отдых между режимами, мин <input type="number" min={0} step="any" value={o.rest_min ?? 30} onChange={e => upd('rest_min', Number(e.target.value))} /></label>}
+          <label>Работа на режиме, мин <input type="number" min={mode === 'dates' ? 0 : 1} step="any" value={o.work_min ?? (mode === 'dates' ? 0 : 60)} onChange={e => upd('work_min', Number(e.target.value))} /></label>
+          <label>Отдых между режимами, мин <input type="number" min={0} step="any" value={o.rest_min ?? 30} onChange={e => upd('rest_min', Number(e.target.value))} /></label>
           {mode === 'dates' && <label>Шаг рестарта вручную<input style={{ width: 90 }} value={o.restart || ''} onChange={e => upd('restart', e.target.value)} placeholder="авто" /></label>}
         </div>
         <div className="row">
-          {mode === 'dates' && <label className="grow">Снимки модели (папка запуска или snapshots.pkl из калькулятора), необязательно: тогда базовый прогон на дату не нужен
-            <input value={o.snapshots || ''} onChange={e => upd('snapshots', e.target.value)} placeholder="Пусто — программа сама выполнит базовый прогон" /></label>}
-          {mode === 'dates' && d?.snapshots && <button disabled={busy || running} onClick={() => upd('snapshots', d.snapshots)}>Взять последний снимок комплекта</button>}
+          <label className="grow">Снимки модели (папка запуска или snapshots.pkl из калькулятора), необязательно
+            <input value={o.snapshots || ''} onChange={e => upd('snapshots', e.target.value)} placeholder="Пусто — программа сама выполнит базовый прогон" /></label>
+          {d?.snapshots && <button disabled={busy || running} onClick={() => upd('snapshots', d.snapshots)}>Взять последний снимок комплекта</button>}
           <label title="Ускорение расчёта на видеокарте NVIDIA (ключ --use-gpu). Если видеокарты или ключа нет, расчёт идёт на CPU и в журнале написана причина"><input type="checkbox" checked={o.gpu !== false} onChange={e => upd('gpu', e.target.checked)} /> Считать на GPU</label>
           {mode === 'dates' && <label title="Нужны снимки модели: скважины, у которых формула уже обещает ошибку в пределах порога, принимаются без прогона"><input type="checkbox" checked={!!o.accept_formula} onChange={e => upd('accept_formula', e.target.checked)} /> Принять по формуле без прогона</label>}
         </div>
+        <p className="muted small">{mode === 'dates' ? 'Снимки используются для расчёта мультов. При выборе «Принять по формуле» часть скважин может обойтись без прогона.' : 'Снимки используются для расчёта мультов. Групповой базовый прогон по режимам ГДИ нужен для сравнения модели с исследованиями; шаги рестарта определяются по сохранённым кубам.'}</p>
         {mode === 'dates' && <p className="muted small">Шаг рестарта берётся из журнала расчёта модели (RESULTS/*.job.log); вручную нужен только если журнала нет. Прогоны идут строго по одному, от поздних дат к ранним (рестарт с ранней даты перезаписывает шаги, нужные для поздних). Порог по скважине задаётся в настройках критерия депрессии и приоритетнее общего.</p>}
       </details>
       {msg && <p className="note">{msg}</p>}

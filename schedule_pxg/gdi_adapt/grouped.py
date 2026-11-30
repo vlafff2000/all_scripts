@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import copy
 import math
 import os
 import tempfile
@@ -153,8 +154,8 @@ def build_case(model, work, by_day, mults, settings, fixed=None, end_date=None, 
 
 
 class GroupedBatch(al.AutoBatch):
-    def __init__(self, model, workdir, runner, studies, cfg, pvt, settings, mode, manual):
-        super().__init__(model, workdir, runner, studies, cfg, pvt, settings)
+    def __init__(self, model, workdir, runner, studies, cfg, pvt, settings, mode, manual, snapshots=None):
+        super().__init__(model, workdir, runner, studies, cfg, pvt, settings, snapshots=snapshots)
         self.studies, self.mode, self.manual = studies, mode, manual
         self.state.update(mode=mode, run_id=uuid.uuid4().hex)
         self.state['manual_pending'] = []
@@ -341,8 +342,11 @@ class GroupedBatch(al.AutoBatch):
                             snapshot_error = None
                             try:
                                 timestamp = (date - case['model_start']).total_seconds() / 86400
-                                snapshot = rr.snapshot_with_fallback(series, g.wname, timestamp,
-                                                                    [r['t'] for r in model_rows[g.wname]])
+                                # Ручной снимок относится к конкретному исследованию и описывает исходную модель.
+                                # Копия нужна: attach дополняет снимок фазовыми данными текущей даты.
+                                selected = (al.snapshots_for(self.snapshots, [g]) or {}).get(g.wname)
+                                snapshot = copy.deepcopy(selected) if selected is not None else rr.snapshot_with_fallback(
+                                    series, g.wname, timestamp, [r['t'] for r in model_rows[g.wname]])
                                 cells.attach(snapshot, g, self.cfg)
                                 row['phase_notes'].extend(assess_snapshot(snapshot, self.pvt))
                             except PhaseMismatch as exc:
