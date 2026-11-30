@@ -66,6 +66,7 @@ class TestSchedule(unittest.TestCase):
         self.assertIn('0.0208333333', text)
         self.assertIn('WELOPEN', text)
         self.assertIn('A\tSHUT', text)
+        self.assertLess(text.index('RPTONLY'), text.index('300000.0'))
         # внутри блока режимов нет дат, кроме даты ГДИ и закрывающей
         self.assertEqual(len(scan_dates(text.split('\n'))), 4)
         self.assertLess(text.index('300000.0'), text.index('TSTEP'))
@@ -92,7 +93,8 @@ class TestSchedule(unittest.TestCase):
         offs = [0.0, .04, .06, .10, .12, .16, .18, .22, .25, .29, 1.0]
         ts = np.array([t0 + o for o in offs])
         wbhp = np.array([80, 70, 0, 71, 0, 72, 0, 73, 0, 74, 80], float)
-        series = {('WBHP', 'A'): (ts, wbhp), ('WBP', 'A'): (ts, np.full(len(ts), 90.0))}
+        series = {('WBHP', 'A'): (ts, wbhp), ('WBP', 'A'): (ts, np.full(len(ts), 90.0)),
+                  ('WGPR', 'A'): (ts, np.full(len(ts), 100000.0))}
         mr = rr.model_regimes(series, steps, ms)
         self.assertEqual([round(r['dep'], 6) for r in mr['A']], [20.0, 19.0, 18.0, 17.0, 16.0])
 
@@ -172,6 +174,26 @@ class TestResults(unittest.TestCase):
         self.assertTrue(np.isnan(value_at(self.s[('WBP', '295')], 5.0)))
         only = parse_rsm(self.rsm, vectors=['WBHP'], wells=['295'])
         self.assertEqual(list(only), [('WBHP', '295')])
+
+    def test_conflicting_rounded_time_is_not_mistaken_for_shutdown(self):
+        def row(*v):
+            return ' ' + ''.join(f'{x:<13}' for x in v)
+        sep = ' ' + '-' * 70
+        with open(self.rsm, 'w') as f:
+            f.write('\n'.join(['1', sep, ' SUMMARY OF RUN BASE', sep,
+                               row('TIME', 'WBHP', 'WBP', 'WGPR'), row('DAYS', 'BARS', 'BARS', 'SM3/DAY'),
+                               row('', 'A', 'A', 'A'), sep,
+                               row('13.04', '70', '80', '100000'), row('13.04', '80', '80', '0'), '']))
+        series = parse_rsm(self.rsm)
+        step = rr.RegimeStep('A', 0, 100000, datetime(2014, 1, 14, 1))
+        with self.assertRaisesRegex(ValueError, 'одинаковым округлённым временем'):
+            rr.model_regimes(series, [step], datetime(2014, 1, 1))
+
+    def test_missing_wgpr_does_not_substitute_requested_rate(self):
+        series = {k: v for k, v in self.s.items() if k[0] != 'WGPR'}
+        step = rr.RegimeStep('295', 0, 530000, datetime(2014, 1, 15))
+        with self.assertRaisesRegex(ValueError, 'нет WGPR'):
+            rr.model_regimes(series, [step], datetime(1978, 3, 28))
 
     def test_rsm_times_only_first_block(self):
         from schedule_pxg.gdi_adapt.rsm import rsm_times

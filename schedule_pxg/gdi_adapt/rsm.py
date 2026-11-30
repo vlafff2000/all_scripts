@@ -15,6 +15,13 @@ COL = 13                                    # ширина колонки RSM, �
 _SCALE = re.compile(r'^\*10\*\*(-?\d+)$')
 
 
+class RsmSeries(dict):
+    """Ряды и отметки времени, где округление RSM скрыло разные значения."""
+    def __init__(self):
+        super().__init__()
+        self.conflicts = {}
+
+
 def _cell(row: str, k: int) -> str:
     return row[1 + COL * k: 1 + COL * (k + 1)].strip()
 
@@ -27,6 +34,7 @@ def parse_rsm(path: str, vectors: Optional[Iterable[str]] = None, wells: Optiona
     with open(path, encoding='latin-1') as f:
         lines = f.read().split('\n')
     acc: Dict[Tuple[str, ...], Dict[float, float]] = {}
+    conflicts: Dict[Tuple[str, ...], set] = {}
     i, n = 0, len(lines)
     while i < n:
         if not (lines[i].strip() == '1' and i + 4 < n and 'SUMMARY OF RUN' in lines[i + 2]):
@@ -63,9 +71,13 @@ def parse_rsm(path: str, vectors: Optional[Iterable[str]] = None, wells: Optiona
             d = acc.setdefault(key, {})
             for sp in data:
                 if len(sp) > k:
-                    d[float(sp[0])] = float(sp[k]) * scale
+                    t, value = float(sp[0]), float(sp[k]) * scale
+                    if t in d and not np.isclose(d[t], value, rtol=1e-10, atol=1e-12, equal_nan=True):
+                        conflicts.setdefault(key, set()).add(t)
+                    d[t] = value
         i = r
-    out = {}
+    out = RsmSeries()
+    out.conflicts = conflicts
     for key, d in acc.items():
         ts = np.array(sorted(d))
         out[key] = (ts, np.array([d[t] for t in ts]))

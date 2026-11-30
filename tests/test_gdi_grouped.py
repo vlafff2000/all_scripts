@@ -37,6 +37,7 @@ def test_group_schedule_preserves_history_and_retries_only_failed_study(tmp_path
     first = grouped.build_case(model, work, studies, {}, settings, end_date=day(30))
     text = Path(first['include']).read_text()
     assert '111.0' in text and '222.0' in text and '250000.0' in text and 'W2 0.9' in text
+    assert text.count('RPTONLY') == 2
     assert '30 JAN' in text and 'W1\tOPEN\tGRAT\t1*\t1*\t1.0' in text
     assert first['study_steps'][day(14)][1].end == day(14).replace(hour=2, minute=30)
     assert text.count('0.0416666667 /') == 3 and text.count('0.0208333333 /') == 3

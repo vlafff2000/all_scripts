@@ -115,6 +115,10 @@ def build_test_schedule(text: str, start: datetime, regimes: Dict[str, Sequence[
     if mults:
         out += _keywords(start, mults, False)
     out += list(extra_lines)
+    # Каждый TSTEP ниже — отчётный шаг, в том числе конец работы и конец отдыха.
+    # Записываем сводку на этих границах, а не на внутренних шагах решателя:
+    # в текстовом RSM их округлённые времена иначе могут совпасть с окончанием режима.
+    out += ['RPTONLY']
     steps: List[RegimeStep] = []
     if work_min == 0:  # проекты, сохранённые до перехода на часовые режимы
         work_min = 60.0
@@ -263,11 +267,28 @@ def model_regimes(series: dict, steps: Sequence[RegimeStep], model_start: dateti
         t = (st.end - model_start).total_seconds() / 86400.0
         # дробные сутки (TSTEP): RSM пишет время с двумя знаками, округляя вниз; шаги 1 ч и 30 мин отстоят не менее чем на 0.02 сут
         tol = 1e-6 if t == int(t) else 0.0125
+        if ('WGPR', st.well) not in series:
+            raise ValueError(f'В RSM нет WGPR скважины {st.well}: невозможно проверить модельный дебит на режимах ГДИ.')
+        conflicts = getattr(series, 'conflicts', {})
+        for vector in ('WBHP', 'WBP', 'WGPR'):
+            key = (vector, st.well)
+            if key not in series:
+                raise ValueError(f'В RSM нет {vector} скважины {st.well}: невозможно проверить режим ГДИ.')
+            times = np.asarray(series[key][0], float)
+            if len(times):
+                delta = t - times
+                valid = np.abs(delta) <= tol if tol <= 1e-6 else (delta >= -0.0025) & (delta <= 0.0125)
+                indexes = np.flatnonzero(valid)
+                if len(indexes):
+                    stamp = float(times[indexes[np.argmin(np.abs(delta[indexes]))]])
+                    if stamp in conflicts.get(key, ()):
+                        raise ValueError(f'Скважина {st.well}, режим {st.k + 1}: в RSM несколько разных значений {vector} '
+                                         f'с одинаковым округлённым временем {stamp:g} сут. Нельзя надёжно определить '
+                                         'результат до остановки; проверьте запись отчётных шагов в tNavigator.')
         bhp = _value_near(series[('WBHP', st.well)], t, tol)
         bp = _value_near(series[('WBP', st.well)], t, tol)
         point = {'k': st.k, 'q': st.q, 't': t, 'wbhp': bhp, 'wbp': bp, 'dep': bp - bhp}
-        if ('WGPR', st.well) in series:
-            point['q_model'] = _value_near(series[('WGPR', st.well)], t, tol)
+        point['q_model'] = _value_near(series[('WGPR', st.well)], t, tol)
         out.setdefault(st.well, []).append(point)
     return out
 
