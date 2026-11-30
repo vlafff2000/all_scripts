@@ -1,14 +1,17 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 
-export function AdaptStep({ title, help, children, initiallyOpen = false }: {
-  title: string; help: string; children: ReactNode; initiallyOpen?: boolean
+export function AdaptStep({ title, help, children, initiallyOpen = false, lazy = false }: {
+  title: string; help: string; children: ReactNode; initiallyOpen?: boolean; lazy?: boolean
 }) {
-  return <details className="card" open={initiallyOpen || undefined}>
+  const [visited, setVisited] = useState(initiallyOpen)
+  return <details className="card" open={initiallyOpen || undefined} onToggle={e => {
+    if (e.currentTarget.open) setVisited(true)
+  }}>
     <summary><strong>{title}</strong></summary>
     <details style={{ margin: '10px 0' }}>
       <summary aria-label={'Справка. ' + title}>❔ Справка</summary>
       <p className="muted small">{help}</p>
     </details>
-    {children}
+    {(!lazy || visited) && children}
   </details>
 }
