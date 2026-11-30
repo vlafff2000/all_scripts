@@ -2,13 +2,12 @@
 import io
 import json
 import math
-import re
-import zipfile
+from pathlib import Path
 
 import xlsxwriter
 
 
-def workbook(states):
+def workbook(states, *, macros=False):
     studies = []
     for state in states:
         for well in state.get('wells') or []:
@@ -20,10 +19,17 @@ def workbook(states):
     studies.sort(key=lambda x: (x[0], x[1]))
     buffer = io.BytesIO()
     wb = xlsxwriter.Workbook(buffer, {'in_memory': True})
+    if macros:
+        wb.add_vba_project(str(Path(__file__).with_name('assets') / 'gdi_nav_vbaProject.bin'))
+    number = wb.add_format({'num_format': '0.000'})
+    small_number = wb.add_format({'num_format': '0.000E+00'})
+    selector = wb.add_format({'font_size': 16, 'bold': True, 'bg_color': '#E6F4F5', 'font_color': '#174F59', 'border': 1})
     header = wb.add_format({'bold': True, 'bg_color': '#174F59', 'font_color': 'white', 'text_wrap': True})
     labels = [f'{well} · {date} · {i + 1}' for i, (well, date, *_rest) in enumerate(studies)]
     choose = wb.add_worksheet('Выбор')
     choose.write_column(0, 0, labels)
+    iteration_numbers = sorted({it.get('k') for _, _, its, *_ in studies for it in its if isinstance(it.get('k'), int)})
+    choose.write_column(0, 1, iteration_numbers)
     choose.hide()
     wb.define_name('LoopStudies', f"='Выбор'!$A$1:$A${len(labels)}")
     niter = max(len(s[2]) for s in studies)
@@ -53,36 +59,40 @@ def workbook(states):
     data.hide()
     table.autofilter(0, 0, rownum - 1, len(columns))
     table.freeze_panes(1, 2)
-    table.set_column(0, len(columns), 18)
+    table.set_column(0, len(columns), 18, number)
+    table.conditional_format(1, 0, max(1, rownum - 1), len(columns), {'type': 'formula', 'criteria': '=AND(ISNUMBER(A2),A2<>0,ABS(A2)<0.0005)', 'format': small_number})
 
 
     ws = wb.add_worksheet('Обзор')
     ws.activate()
-    ws.set_column('A:A', 16)
-    ws.set_column('B:B', 16)
-    ws.set_column('C:C', 17)
+    ws.set_column('A:A', 22)
+    ws.set_column('B:B', 38)
+    ws.set_column('C:C', 20)
     ws.set_column('D:D', 18)
-    ws.set_column('E:G', 17)
-    ws.set_column('H:H', 22)
+    ws.set_column('E:G', 19)
+    ws.set_column('H:H', 30)
+    ws.set_row(0, 36)
+    ws.set_row(2, 32)
     ws.write('A1', 'Исследование', header)
-    ws.write('F1', '№ исследования', header)
-    ws.write_number('H1', 1)
-    ws.data_validation('H1', {'validate': 'integer', 'criteria': 'between', 'minimum': 1, 'maximum': len(labels)})
-    ws.write_formula('B2', '=INDEX(Выбор!$A$1:$A$%d,$H$1)' % len(labels), None, labels[0])
-    ws.write('A2', 'Выбрано', header)
-    # Список и стрелки — стандартные элементы формы Excel с общей связанной ячейкой H1.
-    ws.insert_button('B1', {'caption': 'STUDY_COMBO', 'width': 260, 'height': 20})
-    ws.insert_button('E1', {'caption': 'STUDY_SPIN', 'width': 22, 'height': 20})
+    ws.write('B1', labels[0], selector)
+    if macros:
+        ws.insert_button('C1', {'caption': '▲', 'macro': 'PrevStudy', 'width': 68, 'height': 42})
+        ws.insert_button('D1', {'caption': '▼', 'macro': 'NextStudy', 'width': 68, 'height': 42})
+    ws.data_validation('B1', {'validate': 'list', 'source': '=LoopStudies',
+                              'input_title': 'Исследование', 'input_message': 'Выберите скважину и дату из списка'})
     ws.write('A3', 'Выделить итерацию', header)
-    ws.write_number('B3', int(studies[0][2][-1].get('k', 0)))
-    ws.write_formula('C3', f'=IF(COUNTIF(A6:A{block+5},B3)=0,"Выберите итерацию текущего исследования","")', None, '')
-    ws.data_validation('B3', {'validate': 'list', 'source': '=LoopIterations', 'input_title': 'Итерация',
-                              'input_message': 'Выберите итерацию текущего исследования'})
+    ws.write_number('B3', int(studies[0][2][-1].get('k', 0)), selector)
+    ws.write_formula('C3', f'=IF(COUNTIF(A6:A{block+5},B3)=0,"Показана первая итерация. Выберите нужную","")', None, '')
+    wb.define_name('LoopIterations', f"='Выбор'!$B$1:$B${max(1, len(iteration_numbers))}")
+    ws.data_validation('B3', {'validate': 'list', 'source': '=LoopIterations',
+                              'input_title': 'Итерация', 'input_message': 'Выберите номер прогона'})
     ws.write_row('A5', ['Итерация', 'Ошибка, %', 'Порог, %', 'WPIMULT', 'D-фактор',
                          'Ошибка ΔP², %', 'Pпл разница, бар', 'Источник'], header)
-    wb.define_name('LoopIterations', "=OFFSET('Данные'!$C$2,('Обзор'!$H$1-1)*%d,0,COUNT(OFFSET('Данные'!$C$2,('Обзор'!$H$1-1)*%d,0,%d,1)),1)" % (block, block, block))
+    ws.write_formula('I1', f'=IFERROR(MATCH(B1,Выбор!$A$1:$A${len(labels)},0),1)', None, 1)
+    ws.set_column('I:J', 16, None, {'hidden': True})
+    ws.write_formula('J1', f'=IF(COUNTIF(A6:A{block+5},B3)>0,B3,A6)', None, int(studies[0][2][-1].get('k', 0)))
     for j in range(block):
-        index = f'2+($H$1-1)*{block}+{j}'
+        index = f'2+($I$1-1)*{block}+{j}'
         for col, source in enumerate(['C', 'E', 'O', 'I', 'J', 'F', 'H', 'P']):
             formula = f'=IFERROR(IF(ISBLANK(INDEX(Данные!{source}:{source},{index})),"",INDEX(Данные!{source}:{source},{index})),"")'
             first_iterations = studies[0][2]
@@ -95,28 +105,48 @@ def workbook(states):
                            mult.get('d'), result.get('err_dp2'), result.get('p_res_gap'), mult.get('source')][col]
                 if initial is None or isinstance(initial, float) and not math.isfinite(initial):
                     initial = ''
-            ws.write_formula(j + 5, col, formula, None, initial)
+            ws.write_formula(j + 5, col, formula, number if 0 <= col <= 6 else None, initial)
+    ws.conditional_format(5, 0, block + 4, 6, {'type': 'formula', 'criteria': '=AND(ISNUMBER(A6),A6<>0,ABS(A6)<0.0005)', 'format': small_number})
     ws.freeze_panes(5, 0)
     ws.set_zoom(85)
 
     points = wb.add_worksheet('Режимы')
-    max_points = max(1, *(len(it['wells'][well].get('q') or []) for well, _, iterations, *_ in studies for it in iterations))
+    max_points = max(1, *(max(len(it['wells'][well].get('q') or []), len(it['wells'][well].get('q_model') or []))
+                          for well, _, iterations, *_ in studies for it in iterations))
+    def finite(value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+    def at(values, index):
+        return values[index] if index < len(values) else None
+
+    def squared_difference(pressure, bottom):
+        return pressure * pressure - bottom * bottom if finite(pressure) and finite(bottom) else None
+
     for i, (well, date, iterations, *_rest) in enumerate(studies):
+        measurements = [it['wells'][well] for it in iterations]
         for j, it in enumerate(iterations):
             w = it['wells'][well]
+            q = w.get('q') or []
+            model_q = w.get('q_model') or q
             for n in range(max_points):
                 row = 1 + (i * block + j) * max_points + n
-                q = w.get('q') or []
-                qm = w.get('q_model') or q
-                def squared_difference(pressure, bottom):
-                    if pressure is None or bottom is None:
-                        return None
-                    return pressure * pressure - bottom * bottom
-                gdi = w.get('dp2_gdi') or [squared_difference(a, b) for a, b in zip(w.get('p_res_gdi') or [], w.get('bhp_gdi') or [])]
-                model = w.get('dp2_model') or [squared_difference(a, b) for a, b in zip(w.get('p_res_model') or [], w.get('bhp_model') or [])]
-                for col, values in enumerate((q, gdi, qm, model)):
-                    value = values[n] if n < len(values) else None
-                    if isinstance(value, (int, float)) and math.isfinite(value):
+                actual_q, actual_dp2 = None, None
+                for measurement in measurements:
+                    candidate_q = at(measurement.get('q') or [], n)
+                    if not finite(actual_q) and finite(candidate_q):
+                        actual_q = candidate_q
+                    candidate = at(measurement.get('dp2_gdi') or [], n)
+                    if not finite(candidate):
+                        candidate = squared_difference(at(measurement.get('p_res_gdi') or [], n),
+                                                       at(measurement.get('bhp_gdi') or [], n))
+                    if not finite(actual_dp2) and finite(candidate):
+                        actual_dp2 = candidate
+                model_dp2 = at(w.get('dp2_model') or [], n)
+                if not finite(model_dp2):
+                    model_dp2 = squared_difference(at(w.get('p_res_model') or [], n),
+                                                   at(w.get('bhp_model') or [], n))
+                for col, value in enumerate((actual_q, actual_dp2, at(model_q, n), model_dp2)):
+                    if finite(value):
                         points.write_number(row, col, value / 1000 if col in (0, 2) else value)
     points.hide()
 
@@ -137,11 +167,11 @@ def workbook(states):
     for n in range(31):
         row = n + 1
         excel_row = row + 1
-        calc.write_formula(row, 0, f'=INDEX(Максимумы!A:A,Обзор!$H$1)*{(n + 1) / 30:.12g}')
+        calc.write_formula(row, 0, f'=INDEX(Максимумы!A:A,Обзор!$I$1)*{(n + 1) / 30:.12g}')
         for j in range(block + 1):
             a, b = ('K', 'L') if j == 0 else ('M', 'N')
             offset = 0 if j == 0 else j - 1
-            index = f'2+(Обзор!$H$1-1)*{block}+{offset}'
+            index = f'2+(Обзор!$I$1-1)*{block}+{offset}'
             scale = f'IF(INDEX(Данные!R:R,{index})>0,INDEX(Данные!R:R,{index}),1000)'
             q = f'A{excel_row}*1000/{scale}'
             expr = f'(INDEX(Данные!{a}:{a},{index})+INDEX(Данные!{b}:{b},{index})*{q})*1000/{scale}'
@@ -150,16 +180,23 @@ def workbook(states):
     selected_col = block + 2
     for n in range(31):
         row = n + 1
-        calc.write_formula(row, selected_col, f'=IFERROR(INDEX(B{row+1}:{xlsxwriter.utility.xl_col_to_name(block+1)}{row+1},1,1+MATCH(Обзор!$B$3,Обзор!$A$6:$A${block+5},0)),NA())')
+        calc.write_formula(row, selected_col, f'=IFERROR(INDEX(B{row+1}:{xlsxwriter.utility.xl_col_to_name(block+1)}{row+1},1,1+MATCH(Обзор!$J$1,Обзор!$A$6:$A${block+5},0)),NA())')
     # Точки исследований и выбранной итерации.
     point_start = selected_col + 2
     for n in range(max_points):
         row = n + 1
-        base_idx = f'2+(Обзор!$H$1-1)*{block}*{max_points}+{n}'
-        sel_idx = f'{base_idx}+(MATCH(Обзор!$B$3,Обзор!$A$6:$A${block+5},0)-1)*{max_points}'
+        base_idx = f'2+(Обзор!$I$1-1)*{block}*{max_points}+{n}'
+        sel_idx = f'{base_idx}+(MATCH(Обзор!$J$1,Обзор!$A$6:$A${block+5},0)-1)*{max_points}'
         for col, source, idx in [(point_start, 'A', base_idx), (point_start+1, 'B', base_idx),
                                  (point_start+2, 'C', sel_idx), (point_start+3, 'D', sel_idx)]:
             calc.write_formula(row, col, f'=IFERROR(IF(ISBLANK(INDEX(Режимы!{source}:{source},{idx})),NA(),INDEX(Режимы!{source}:{source},{idx})),NA())')
+
+    actual_column = xlsxwriter.utility.xl_col_to_name(point_start + 1)
+    model_column = xlsxwriter.utility.xl_col_to_name(point_start + 3)
+    ws.write_formula('A4', f"=IF(COUNT('Расчёт графиков'!{actual_column}2:{actual_column}{max_points+1})=0,"
+                          '"Нет сохранённых фактических точек ГДИ","")', None, '')
+    ws.write_formula('D4', f"=IF(COUNT('Расчёт графиков'!{model_column}2:{model_column}{max_points+1})=0,"
+                          '"Нет сохранённых модельных точек выбранной итерации","")', None, '')
 
     def indicator_chart(ratio):
         chart = wb.add_chart({'type': 'scatter', 'subtype': 'straight'})
@@ -196,9 +233,10 @@ def workbook(states):
                               'values': [calc.name, 1, y, max_points, y], 'line': {'none': True},
                               'marker': {'type': 'circle', 'size': 7, 'border': {'color': color}, 'fill': {'color': color}}})
         chart.set_title({'name': 'Индикаторная диаграмма ΔP²/Q' if ratio else 'Индикаторная диаграмма ΔP²'})
-        chart.set_x_axis({'name': 'Q, тыс. м³/сут'})
-        chart.set_y_axis({'name': 'ΔP²/Q, бар²/(тыс. м³/сут)' if ratio else 'ΔP², бар²'})
+        chart.set_x_axis({'name': 'Q, тыс. м³/сут', 'num_format': '0.000'})
+        chart.set_y_axis({'name': 'ΔP²/Q, бар²/(тыс. м³/сут)' if ratio else 'ΔP², бар²', 'num_format': '0.000'})
         chart.show_blanks_as('gap')
+        chart.show_hidden_data()
         return chart
 
     ws.insert_chart(start_chart, 0, indicator_chart(True), {'x_scale': 1.2, 'y_scale': 1.2})
@@ -208,37 +246,8 @@ def workbook(states):
         error.add_series({'name': name, 'categories': [ws.name, 5, 0, block+4, 0], 'values': [ws.name, 5, col, block+4, col],
                           'line': {'color': color}, 'marker': {'type': 'circle', 'size': 5}})
     error.set_title({'name': 'Ошибка по итерациям'})
-    error.set_x_axis({'name': 'Итерация'})
-    error.set_y_axis({'name': 'Ошибка, %'})
+    error.set_x_axis({'name': 'Итерация', 'num_format': '0.000'})
+    error.set_y_axis({'name': 'Ошибка, %', 'num_format': '0.000'})
     ws.insert_chart(start_chart + 20, 0, error, {'x_scale': 1.2, 'y_scale': 1.2})
     wb.close()
-    return _form_controls(buffer.getvalue(), len(labels))
-
-
-def _form_controls(content, count):
-    """Превращает два размещённых элемента в список и счётчик формы Excel."""
-    source, target = io.BytesIO(content), io.BytesIO()
-    with zipfile.ZipFile(source) as inp, zipfile.ZipFile(target, 'w') as out:
-        for item in inp.infolist():
-            data = inp.read(item.filename)
-            if item.filename.startswith('xl/drawings/vmlDrawing') and item.filename.endswith('.vml'):
-                text = data.decode('utf-8')
-                for caption, kind in [('STUDY_COMBO', 'Drop'), ('STUDY_SPIN', 'Spin')]:
-                    pattern = r'<v:shape\b[^>]*>(?:(?!</v:shape>).)*?' + caption + r'(?:(?!</v:shape>).)*?</v:shape>'
-                    def replace(match):
-                        shape = match.group()
-                        shape = re.sub(r'<v:textbox\b.*?</v:textbox>', '', shape)
-                        shape = shape.replace('ObjectType="Button"', f'ObjectType="{kind}"')
-                        shape = re.sub(r'<x:FmlaMacro>.*?</x:FmlaMacro>', '', shape)
-                        extra = '<x:FmlaLink>Обзор!$H$1</x:FmlaLink><x:Val>1</x:Val>'
-                        if kind == 'Drop':
-                            extra += f'<x:FmlaRange>Выбор!$A$1:$A${count}</x:FmlaRange><x:DropStyle>Combo</x:DropStyle><x:DropLines>12</x:DropLines><x:Sel>1</x:Sel>'
-                        else:
-                            extra += f'<x:Min>1</x:Min><x:Max>{min(count, 30000)}</x:Max><x:Inc>1</x:Inc>'
-                        return shape.replace('</x:ClientData>', extra + '</x:ClientData>')
-                    text, matches = re.subn(pattern, replace, text, count=1)
-                    if matches != 1:
-                        raise ValueError('Не удалось создать элементы выбора исследования в Excel.')
-                data = text.encode('utf-8')
-            out.writestr(item, data)
-    return target.getvalue()
+    return buffer.getvalue()

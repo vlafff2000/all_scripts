@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import AdaptDashboard from './AdaptDashboard'
 import { Tables } from '../../../pxg_core/web-ui/table/Tables'
 import { tableOf } from '../../../pxg_core/web-ui/table/tableBuild'
-import { AdaptRequest, AdaptVerify, BatchState, adaptVerify, LoopInfo, LoopOpts, LoopState, getLoopInfo, getLoopExecutables, controlLoopExecutables, getLoopStatus, loopInclude, pickFile, pickFolder, startLoop, stopLoop, submitLoopMultipliers } from './api'
+import { AdaptRequest, AdaptVerify, BatchState, adaptVerify, LoopInfo, LoopOpts, LoopState, getLoopInfo, getLoopExecutables, controlLoopExecutables, downloadLoopWorkbook, getLoopStatus, loopInclude, pickFile, pickFolder, startLoop, stopLoop, submitLoopMultipliers } from './api'
 
 const fmt = (x: number | null | undefined, d = 2) => (x === null || x === undefined ? '—' : x.toLocaleString('ru-RU', { maximumFractionDigits: d }))
 const STATUS: Record<string, string> = { idle: 'не запущен', running: 'идёт', done: 'завершён', failed: 'ошибка', cancelled: 'остановлен' }
@@ -61,6 +61,11 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
     const r = await startLoop(req(), { ...o, batch: o.batch !== false, threshold_pct: Number(o.threshold_pct), max_iter: Number(o.max_iter), wells })
     setSt(null); setBs(null); setSelDate(''); setWell(''); setId(r.id)
   })
+  const exportWorkbook = (format: 'calc' | 'excel') => guard(async () => {
+    setMsg(format === 'calc' ? 'Подготавливаю файл LibreOffice. Это может занять некоторое время.' : 'Подготавливаю файл Excel.')
+    await downloadLoopWorkbook(id, format)
+    setMsg('')
+  })
   const stop = () => guard(async () => { await stopLoop(id) })
   const [incDate, setIncDate] = useState('')
   const write = (k: number, date = '') => guard(async () => {
@@ -98,7 +103,8 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
       <div className="row">
         <button className="primary" onClick={start} disabled={busy || running || missing.length > 0}>Запустить адаптацию</button>
         <button onClick={stop} disabled={!running}>Остановить</button>
-        {id && <a href={'/api/adapt/loop/excel?' + new URLSearchParams({ id })} download><button type="button">Выгрузить все итерации и графики в Excel</button></a>}
+        {id && <><button type="button" disabled={busy} onClick={() => exportWorkbook('calc')}>Итерации и графики для LibreOffice (.ods)</button>
+          <button type="button" disabled={busy} onClick={() => exportWorkbook('excel')}>Итерации и графики для Excel (.xlsm)</button></>}
         {bs && <span className={bs.status === 'failed' ? 'bad' : 'muted'}>{running ? 'Дата ' + Math.min(doneDates + 1, bs.dates.length) + ' из ' + bs.dates.length : STATUS[bs.status]}{bs.message ? ': ' + bs.message : ''}{bs.stop_reason && bs.status !== 'done' ? ' · ' + bs.stop_reason : ''}</span>}
         {!bs && st && <span className={st.status === 'failed' ? 'bad' : 'muted'}>{STATUS[st.status]}{st.message ? ': ' + st.message : ''}{st.stop_reason ? ' · ' + st.stop_reason : ''}</span>}
       </div>
@@ -121,6 +127,7 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
         </table>
         <button disabled={busy} className="primary" type="submit">Применить мульты и продолжить</button>
       </form>}
+      {id && <p className="muted small">В файле разрешите макросы, чтобы работали стрелки переключения исследований.</p>}
       {missing.length > 0 && <p className="muted small">{missing.join('; ')}.</p>}
       {finished && <p className="note">Готово: скважин с подобранными мультами {results.length}, ошибка депрессии в среднем {fmt(results.length ? results.reduce((a, r) => a + (r.err ?? 0), 0) / results.length : null, 1)} %. Проверьте таблицу ниже и запишите include в модель.</p>}
       {finished && <div className="row"><button className="primary" disabled={busy} onClick={() => write(0)}>Записать include (все даты)</button></div>}

@@ -1521,6 +1521,9 @@ async def adapt_loop_excel(request: Request):
     from .gdi_adapt.excel_loop import workbook
 
     try:
+        output_format = request.query_params.get("format", "xlsx")
+        if output_format not in ("xlsx", "excel", "calc"):
+            raise ValueError("Неизвестный формат файла.")
         loop_id = _clean(request.query_params.get("id"))
         info = adapt_loop.status(loop_id)
         states = []
@@ -1532,11 +1535,19 @@ async def adapt_loop_excel(request: Request):
                     continue
         else:
             states.append(info)
-        data = await run_in_threadpool(workbook, states)
+        if output_format == "calc":
+            from .gdi_adapt.excel_calc import calc_workbook
+            data = await run_in_threadpool(calc_workbook, states)
+        else:
+            data = await run_in_threadpool(lambda: workbook(states, macros=output_format == "excel"))
     except (ValueError, OSError, KeyError) as e:
         return _err("Не удалось сформировать Excel итераций: %s" % e)
-    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    headers={"Content-Disposition": "attachment; filename=adaptation_iterations.xlsx"})
+    media, filename = {
+        "xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "adaptation_iterations.xlsx"),
+        "excel": ("application/vnd.ms-excel.sheet.macroEnabled.12", "adaptation_iterations.xlsm"),
+        "calc": ("application/vnd.oasis.opendocument.spreadsheet", "adaptation_iterations.ods"),
+    }[output_format]
+    return Response(data, media_type=media, headers={"Content-Disposition": "attachment; filename=" + filename})
 
 
 async def adapt_loop_manual(request: Request):
