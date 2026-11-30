@@ -30,11 +30,11 @@ def rsm_for(case, mults):
     sep = ' ' + '-' * 100
     t0 = float((START - MODEL_START).days)
     wells = sorted({s.well for s in case['steps']})
-    times = [0.0, t0] + sorted({float((s.end - MODEL_START).days) for s in case['steps']})
+    times = [0.0, t0] + sorted({round((s.end - MODEL_START).total_seconds() / 86400, 5) for s in case['steps']})
     cols, vals = [], []
     for w in wells:
         m = mults.get(w, 1.0)
-        ends = {float((s.end - MODEL_START).days): s.q for s in case['steps'] if s.well == w}
+        ends = {round((s.end - MODEL_START).total_seconds() / 86400, 5): s.q for s in case['steps'] if s.well == w}
         cols += [('WBHP', w), ('WBP', w)]
         vals.append([80.0 - K * ends[t] / 1000.0 / m if t in ends else 78.0 for t in times])
         vals.append([80.0] * len(times))
@@ -56,7 +56,7 @@ def rsm_for(case, mults):
     out += ['', '1', sep, ' SUMMARY OF RUN BASE', sep, row('TIME', *['WGPR'] * len(wells)), row('DAYS', *['SM3/DAY'] * len(wells)),
             row('', *wells), sep]
     for t in times:
-        out.append(row(t, *[next((step.q for step in case['steps'] if step.well == w and float((step.end - MODEL_START).days) == t), 200000.0) for w in wells]))
+        out.append(row(t, *[next((step.q for step in case['steps'] if step.well == w and round((step.end - MODEL_START).total_seconds() / 86400, 5) == t), 200000.0) for w in wells]))
     with open(os.path.join(os.path.dirname(case['data']), 'BASE.RSM'), 'w', encoding='latin-1') as f:
         f.write('\n'.join(out) + '\n')
 
@@ -317,7 +317,7 @@ class TestBatch(unittest.TestCase):
 
         class R(FakeRunner):
             def run(s, case, restart, label, cancel):
-                t0 = float((case['steps'][0].end - MODEL_START).days) - 1
+                t0 = float((case['steps'][0].end - MODEL_START).days)
                 return rsm_for_date(case, t0)
         al.AutoLoop._initial_mults = initial
         try:
@@ -343,7 +343,7 @@ class TestBatch(unittest.TestCase):
 
         class R(FakeRunner):
             def run(s, case, restart, label, cancel):
-                t0 = float((case['steps'][0].end - MODEL_START).days) - 1
+                t0 = float((case['steps'][0].end - MODEL_START).days)
                 return rsm_for_date(case, t0)
         try:
             b = al.AutoBatch(self.data, self.work, R(), self.gdis(), self.cfg, pvt(), al.LoopSettings(threshold_pct=2.0, max_iter=6), restart=7)
@@ -361,7 +361,7 @@ class TestBatch(unittest.TestCase):
 
         class R(FakeRunner):
             def run(s, case, restart, label, cancel):
-                t0 = float((case['steps'][0].end - MODEL_START).days) - 1
+                t0 = float((case['steps'][0].end - MODEL_START).days)
                 calls.append((label, restart))
                 rsm = rsm_for_date(case, t0)
                 return rsm
@@ -406,7 +406,7 @@ class TestBatch(unittest.TestCase):
 
         class R(FakeRunner):
             def run(s, case, restart, label, cancel):
-                t0 = float((case['steps'][0].end - MODEL_START).days) - 1
+                t0 = float((case['steps'][0].end - MODEL_START).days)
                 return rsm_for_date(case, t0)
         b = al.AutoBatch(self.data, self.work, R(), self.gdis(), self.cfg, pvt(), al.LoopSettings(threshold_pct=2.0, max_iter=6))
         st = b.run()
@@ -425,7 +425,7 @@ class TestBatch(unittest.TestCase):
         # tNavigator: «рестарт с шага N невозможен», в копии RESULTS шаги только до M: дата пропускается, очередь идёт дальше
         class R(FakeRunner):
             def run(s, case, restart, label, cancel):
-                t0 = float((case['steps'][0].end - MODEL_START).days) - 1
+                t0 = float((case['steps'][0].end - MODEL_START).days)
                 if t0 > 15:
                     raise al.NoRestart('у модели нет шага рестарта на эту дату: в копии RESULTS шаги только до 3703, нужен шаг 3883')
                 return rsm_for_date(case, t0)
@@ -504,7 +504,7 @@ def rsm_for_date(case, t0):
             mults[r['wname']] = mults.get(r['wname'], 1.0) * r['pimult']
     global START
     old = START
-    START = case['steps'][0].end.replace(day=case['steps'][0].end.day - 1)
+    START = case['steps'][0].end.replace(hour=0, minute=0, second=0, microsecond=0)
     try:
         rsm_for(case, mults)
     finally:

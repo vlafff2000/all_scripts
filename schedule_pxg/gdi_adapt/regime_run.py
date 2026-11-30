@@ -96,17 +96,13 @@ class RegimeStep:
 
 
 def build_test_schedule(text: str, start: datetime, regimes: Dict[str, Sequence[float]], mults: Optional[list] = None,
-                        step_days: int = 1, extra_lines: Sequence[str] = (), prior_text: str = '', work_min: float = 0.0,
+                        step_days: int = 1, extra_lines: Sequence[str] = (), prior_text: str = '', work_min: float = 60.0,
                         rest_min: float = 30.0, nextstep: float = 0.005, work_steps: int = 1) -> Tuple[str, List[RegimeStep], dict]:
     """Расписание тестового прогона. regimes: {скважина: [дебиты режимов, ст. м³/сут]}; mults: [(скважина, приращение WPIMULT, D|None)]
     на дату start; extra_lines - дополнительные ключевые слова на дату start (например COMPDAT для проверки смены интервала).
-    Возвращает (текст, шаги режимов, отчёт). Режим k скважины идёт с start+k*step_days по start+(k+1)*step_days;
-    после последнего режима скважины ставится её дебит истории.
-    work_min > 0 - режимы как при реальном ГДИ: work_min минут работы на дебите режима (WCONHIST), затем rest_min минут остановки
-    (WELOPEN SHUT), следующий режим; интервалы задаются TSTEP (дни, дробные), давления читаются на конце работы режима.
-    work_steps > 1 - работа режима режется на work_steps TSTEP по work_min минут (режим 3 ч = 3 шага по 1 ч): давления на конце каждого шага
-    остаются в RSM для проверки выхода на установившееся значение; читаются по-прежнему на конце всей работы режима.
-    После последнего режима у всех скважин возвращается история."""
+    Один режим — work_min минут работы и rest_min минут остановки; давление читается в конце работы.
+    work_steps разбивает общую длительность работы на равные шаги. После последнего отдыха возвращается история.
+    step_days сохранён для совместимости вызовов, но не определяет длительность режима."""
     nl = '\r\n' if '\r\n' in text else '\n'
     base = cut_schedule(text, start)
     wells = list(regimes)
@@ -120,10 +116,14 @@ def build_test_schedule(text: str, start: datetime, regimes: Dict[str, Sequence[
         out += _keywords(start, mults, False)
     out += list(extra_lines)
     steps: List[RegimeStep] = []
+    if work_min == 0:  # проекты, сохранённые до перехода на часовые режимы
+        work_min = 60.0
+    if not np.isfinite(work_min) or work_min <= 0 or not np.isfinite(rest_min) or rest_min < 0 or work_steps < 1:
+        raise ValueError('Проверьте длительность работы и отдыха и число шагов режима.')
     if work_min > 0:
         ns = max(1, int(work_steps))
-        work_d, rest_d = f'{work_min / 1440.0:.7f}', f'{rest_min / 1440.0:.7f}'
-        work_all = work_min * ns
+        work_d, rest_d = f'{work_min / ns / 1440.0:.10f}', f'{rest_min / 1440.0:.10f}'
+        work_all = work_min
         for k in range(kmax):
             t_end = start + timedelta(minutes=k * (work_all + rest_min) + work_all)
             rows = []
@@ -137,31 +137,13 @@ def build_test_schedule(text: str, start: datetime, regimes: Dict[str, Sequence[
             for _ in range(ns):
                 out += ['TSTEP', f'{work_d} /']
             shut = [w for w in wells if k < len(regimes[w])]
-            if k < kmax - 1:
-                out += ['WELOPEN'] + [f'{w}\tSHUT\t/' for w in shut] + ['/', 'TSTEP', f'{rest_d} /']
-            else:
-                out += ['WELOPEN'] + [f'{w}\tSHUT\t/' for w in shut] + ['/']
+            out += ['WELOPEN'] + [f'{w}\tSHUT\t/' for w in shut] + ['/']
+            if rest_min:
+                out += ['TSTEP', f'{rest_d} /']
         out += ['WCONHIST'] + [f'{w}\tOPEN\tGRAT\t1*\t1*\t{hist[w]:.1f}\t1*\t/' for w in wells] + ['/']
-        total_d = ((kmax - 1) * (work_all + rest_min) + work_all) / 1440.0
+        total_d = kmax * (work_all + rest_min) / 1440.0
         out += ['DATES', f'{_fmt(start + timedelta(days=int(total_d) + 1))}\t/', '/', MARK + ' (конец) тестовый прогон по режимам ГДИ', '']
         return nl.join(out), steps, {'hist_rates': hist, 'n_steps': len(steps), 'start': start}
-    for k in range(kmax + 1):
-        d = start + timedelta(days=k * step_days)
-        if k > 0:
-            out += ['DATES', f'{_fmt(d)}\t/', '/']
-        rows = []
-        for w in wells:
-            qs = regimes[w]
-            if k < len(qs):
-                rows.append(f'{w}\tOPEN\tGRAT\t1*\t1*\t{qs[k]:.1f}\t1*\t/')
-                steps.append(RegimeStep(w, k, float(qs[k]), d + timedelta(days=step_days)))
-            elif k == len(qs):                          # режимы кончились: возвращаем историю
-                rows.append(f'{w}\tOPEN\tGRAT\t1*\t1*\t{hist[w]:.1f}\t1*\t/')
-        if rows:
-            out += ['WCONHIST'] + rows + ['/']
-    out += ['DATES', f'{_fmt(start + timedelta(days=(kmax + 1) * step_days))}\t/', '/',
-            MARK + ' (конец) тестовый прогон по режимам ГДИ', '']
-    return nl.join(out), steps, {'hist_rates': hist, 'n_steps': len(steps), 'start': start}
 
 
 def replace_include(data_text: str, old_name: str, new_name: str) -> str:

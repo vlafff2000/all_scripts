@@ -8,7 +8,7 @@ import os
 import tempfile
 import threading
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from collections import defaultdict
 from pathlib import Path
 
@@ -129,7 +129,7 @@ def build_case(model, work, by_day, mults, settings, fixed=None, end_date=None, 
         # Финальный дополнительный день нужен одиночному прогону. В группе достаточно конца последнего режима.
         last = calendar[-1]
         start_index = calendar[0]['end'] + 1 if date == now else 0
-        now = max(step.end for step in results)
+        now = max(step.end for step in results) + timedelta(minutes=settings.rest_min)
         if any(date < day < now and any(cb._clean(line) for line in lines)
                for day, lines in history.items() if day is not None):
             raise cb.CaseError(f'Тест с {date:%d.%m.%Y} перекрывает исходные события расписания.')

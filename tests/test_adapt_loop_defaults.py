@@ -58,8 +58,9 @@ def test_start_requires_something_clear_when_nothing_found():
         adapt_loop.start(p, tempfile.gettempdir(), {}, SimpleNamespace(), None)
 
 
-@pytest.mark.parametrize('mode', ['intervals', 'full'])
-def test_start_passes_selected_snapshots_to_grouped_run(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize('mode', ['dates', 'intervals', 'full'])
+@pytest.mark.parametrize('old_work_min', [None, 0])
+def test_start_passes_selected_snapshots_and_uses_hourly_regimes(tmp_path, monkeypatch, mode, old_work_min):
     from dataclasses import dataclass
     from datetime import datetime
     from schedule_pxg.gdi_adapt import grouped, model_phases
@@ -80,6 +81,9 @@ def test_start_passes_selected_snapshots_to_grouped_run(tmp_path, monkeypatch, m
     class Loop:
         def __init__(self, *args, **kwargs):
             seen.update(kwargs)
+            seen['settings'] = args[6]
+            if mode == 'dates':
+                seen['snapshots'] = args[9]
             self.workdir = str(work)
             self.state = {'status': 'idle'}
 
@@ -99,10 +103,12 @@ def test_start_passes_selected_snapshots_to_grouped_run(tmp_path, monkeypatch, m
     monkeypatch.setattr(adapt_loop.gdi_runs, 'find_snapshots', lambda path: path)
     monkeypatch.setattr(adapt_loop, 'load_snapshots', lambda path: selected)
     monkeypatch.setattr(grouped, 'GroupedBatch', Loop)
+    monkeypatch.setattr(adapt_loop.autoloop, 'AutoBatch', Loop)
     monkeypatch.setattr(adapt_loop.threading, 'Thread', Thread)
     try:
-        adapt_loop.start(project, str(tmp_path), {'run_mode': mode, 'snapshots': 'manual.pkl'}, None, cfg)
+        adapt_loop.start(project, str(tmp_path), {'run_mode': mode, 'snapshots': 'manual.pkl', 'work_min': old_work_min}, None, cfg)
         assert seen['snapshots'] is selected
+        assert seen['settings'].work_min == 60 and seen['settings'].rest_min == 30
         assert project.adapt['tnav']['snapshots'] == 'manual.pkl'
     finally:
         adapt_loop.LOOPS.clear()
