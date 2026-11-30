@@ -43,7 +43,7 @@ class LoopSettings:
     first_step: float = 1.5                     # доработка от формулы начинается с шага не более чем в столько раз (дальше, при успехе, вырастает до step_limit)
     bad_jump: float = 3.0                       # пробная пара хуже лучшей в столько раз и более: шаг дополнительно вдвое короче
     stall_n: int = 3                            # остановка скважины, если N итераций подряд не улучшили лучшую ошибку (0 - не останавливать)
-    noise_tol_pct: float = 1.0                  # скважина настроена «в пределах точности ГДИ», если ошибка не больше шума точек ГДИ + это (п.п.); None - не применять
+    noise_tol_pct: Optional[float] = None       # разброс точек хранится для диагностики; порог задаёт инженер
     stall_stop: bool = False                    # остановка по «нет улучшения» (по умолчанию выключена: гоняем до порога или до лимита итераций)
     metric: str = 'dp2'                         # 'dp2' (индикаторная кривая ΔP², по умолчанию) | 'regimes' (депрессия по режимам)
     step_days: int = 1
@@ -310,13 +310,10 @@ class AutoLoop:
 
     def _stalled(self, w: str, bad: dict, best: dict) -> bool:
         """Скважина исчерпала попытки: N итераций подряд без улучшения лучшей пары (при лучшей формуле достаточно stall_n_formula)."""
+        if not self.st.stall_stop:
+            return False
         n = self.st.stall_n_formula if (best.get(w) or {}).get('k') == 1 and self.st.stall_n_formula > 0 else self.st.stall_n
         return n > 0 and bad.get(w, 0) >= n
-
-    def _in_noise(self, wr: dict) -> bool:
-        """Ошибка модели не больше разброса самих точек ГДИ вокруг гладкой кривой (плюс допуск): точнее подбор не имеет смысла."""
-        t, f = self.st.noise_tol_pct, wr.get('floor_pct')
-        return t is not None and f is not None and wr.get('err') is not None and self.st.metric != 'regimes' and wr['err'] <= f + t
 
     def _pinned(self, w: str, wr: dict, hist: List[tuple]) -> bool:
         """Скважина в модели не отдаёт режимы ГДИ: депрессия модели от дебита не зависит (прижата к ограничению по забойному давлению),
@@ -449,14 +446,14 @@ class AutoLoop:
                             damp[w] = damp.get(w, 1.0) * 0.5
                             if best[w]['err'] > 0 and wr['err'] >= self.st.bad_jump * best[w]['err']:
                                 damp[w] *= 0.5                                   # заведомо плохая проба: следующий шаг втрое осторожнее
-                    if wr['err'] is not None and (wr['err'] <= self.st.thr(w) or self._in_noise(wr)):
+                    if wr['err'] is not None and wr['err'] <= self.st.thr(w):
                         done.add(w)
                     elif k >= 2 and w not in done and self._pinned(w, wr, hist.get(w, [])):
                         done.add(w)
                 self._push()
                 if all(w in done for w in mults):
                     reached = all(w in best and best[w]['err'] <= self.st.thr(w) for w in mults)
-                    reason = 'все скважины в пределах порога' if reached else 'завершено с учётом точности ГДИ или ограничений модели'
+                    reason = 'все скважины в пределах порога' if reached else 'подбор остановлен из-за ограничений модели; см. причины по скважинам'
                     self._push(status='done', stop_reason=reason, message='готово')
                     break
                 live = [w for w in mults if w not in done]
@@ -504,6 +501,8 @@ class AutoLoop:
                     self._push(status='done', stop_reason='нечего пробовать', message='остановлено: мульты упёрлись в границы, новых значений нет')
                     break
                 mults = nxt
+            else:
+                self._push(status='done', stop_reason='лимит итераций', message='повторы после базового прогона не заданы')
         except Cancelled:
             self._push(status='cancelled', stop_reason='остановлено инженером', message='остановлено')
         except Exception as e:
@@ -617,7 +616,17 @@ class AutoBatch:
             return
         if old.get('run_id'):
             return
-        done = {x['date']: x for x in old.get('dates', []) if x.get('status') in ('done', 'accepted')}
+        # Возобновляем только даты, уже уложившиеся в текущий порог. «done» также означает
+        # исчерпание итераций; такую дату нельзя silently пропускать при новом запуске.
+        done = {}
+        for item in old.get('dates', []):
+            if item.get('status') not in ('done', 'accepted'):
+                continue
+            results = item.get('results') or {}
+            if not all(w in results and _f(results[w].get('err')) is not None
+                       and float(results[w]['err']) <= self.st.thr(w) for w in item.get('wells', [])):
+                continue
+            done[item['date']] = item
         for i, x in enumerate(self.state['dates']):
             if x['date'] in done and done[x['date']].get('wells') == x['wells']:
                 self.state['dates'][i] = done[x['date']]

@@ -120,6 +120,7 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
         <div className="tile"><b>{sum.runs}</b><span>прогонов модели · {fmt(sum.sec / 60, 0)} мин последний</span></div>
       </div>
       {sum.none > 0 && <p className="muted small">Без подтверждённого результата: {sum.none} (см. причины выше).</p>}
+      {st.stop_reason && <p className="note">Причина остановки расчёта этой даты: {st.stop_reason}.</p>}
       <Tables scope="adapt-loop" tables={[overview]} onRow={(_t, i) => setWell(rows[i].w)} />
       {itTable && <>
         <h3>Скважина {well}</h3>
