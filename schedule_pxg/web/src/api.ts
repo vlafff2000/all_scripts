@@ -467,6 +467,16 @@ export interface LoopDefaults { model: string; exe: string; workdir: string; sna
 export interface ExecutableSearch { status: 'idle' | 'running' | 'stopping' | 'cancelled' | 'done' | 'failed'; candidates: string[]; error: string }
 export interface LoopInfo { search: ExecutableSearch; saved: Partial<LoopOpts>; candidates: string[]; defaults: LoopDefaults; loops: { id: string; status: string; date: string; wells: string[]; iterations: number }[] }
 export const getLoopInfo = () => call<LoopInfo>('/api/adapt/loop')
+export async function downloadLoopWorkbook(id: string, format: 'calc' | 'excel') {
+  const query = new URLSearchParams({ id, format })
+  const response = await fetch('/api/adapt/loop/excel?' + query)
+  if (!response.ok) {
+    const detail = await response.json().catch(() => ({})) as { error?: string }
+    throw new Error(detail.error || 'Не удалось подготовить файл (' + response.status + ')')
+  }
+  await saveBlobAs(await response.blob(), format === 'calc' ? 'adaptation_iterations.ods' : 'adaptation_iterations.xlsm')
+}
+
 export const getLoopExecutables = () => call<ExecutableSearch>('/api/adapt/loop/executables')
 export const controlLoopExecutables = (action: 'start' | 'stop') => call<ExecutableSearch>('/api/adapt/loop/executables', post({ action }))
 export const startLoop = (b: AdaptRequest, loop: Partial<LoopOpts>) => call<{ id: string }>('/api/adapt/loop/start', post({ ...b, loop }))

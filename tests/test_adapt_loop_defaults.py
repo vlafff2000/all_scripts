@@ -129,17 +129,36 @@ def test_excel_exports_all_dates_and_live_charts(tmp_path, monkeypatch):
     assert wb['Все итерации'].max_row == 5
     dashboard = wb['Обзор']
     assert len(dashboard._charts) == 3
-    assert any(v.formula1 == 'LoopIterations' for v in dashboard.data_validations.dataValidation)
+    assert {v.formula1 for v in dashboard.data_validations.dataValidation} == {'LoopStudies', 'LoopIterations'}
     assert dashboard['A6'].value.startswith('=IFERROR')
     assert dashboard['A7'].value.startswith('=IFERROR')
-    assert 'MATCH(Обзор!$B$3' in wb['Расчёт графиков']['E2'].value
+    assert 'MATCH(Обзор!$J$1' in wb['Расчёт графиков']['E2'].value
+    assert dashboard['B1'].value.startswith('1 ·')
+    assert dashboard['B1'].font.sz >= 16
+    assert dashboard['E7'].number_format == '0.000'
+    assert dashboard['I1'].value.startswith('=IFERROR(MATCH(B1,')
     import zipfile
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
-        vml = archive.read('xl/drawings/vmlDrawing1.vml').decode()
-        assert 'ObjectType="Drop"' in vml and 'ObjectType="Spin"' in vml
-        assert vml.count('Обзор!$H$1') == 2
-        assert '[0]!' not in vml
+        assert not any(path.endswith('.vml') for path in archive.namelist())
+        for chart in ('xl/charts/chart1.xml', 'xl/charts/chart2.xml'):
+            assert b'<c:plotVisOnly val="1"/>' not in archive.read(chart)
     assert len(wb['Выбор']['A']) == 2
+
+    excel = TestClient(api.build_app()).get('/api/adapt/loop/excel?id=test-export&format=excel')
+    assert excel.status_code == 200
+    assert excel.headers['content-type'].startswith('application/vnd.ms-excel.sheet.macroEnabled.12')
+    assert 'adaptation_iterations.xlsm' in excel.headers['content-disposition']
+    with zipfile.ZipFile(io.BytesIO(excel.content)) as archive:
+        assert 'xl/vbaProject.bin' in archive.namelist()
+        controls = archive.read('xl/drawings/vmlDrawing1.vml')
+        assert b'[0]!PrevStudy' in controls and b'[0]!NextStudy' in controls
+
+    from schedule_pxg.gdi_adapt import excel_calc
+    monkeypatch.setattr(excel_calc, 'calc_workbook', lambda states: b'calc-document')
+    calc = TestClient(api.build_app()).get('/api/adapt/loop/excel?id=test-export&format=calc')
+    assert calc.status_code == 200 and calc.content == b'calc-document'
+    assert calc.headers['content-type'].startswith('application/vnd.oasis.opendocument.spreadsheet')
+    assert 'adaptation_iterations.ods' in calc.headers['content-disposition']
 
 
 def test_restart_copy_refreshes_same_size_after_test_run(tmp_path):
