@@ -115,10 +115,9 @@ def build_test_schedule(text: str, start: datetime, regimes: Dict[str, Sequence[
     if mults:
         out += _keywords(start, mults, False)
     out += list(extra_lines)
-    # Каждый TSTEP ниже — отчётный шаг, в том числе конец работы и конец отдыха.
-    # Записываем сводку на этих границах, а не на внутренних шагах решателя:
-    # в текстовом RSM их округлённые времена иначе могут совпасть с окончанием режима.
-    out += ['RPTONLY']
+    # Отменяем возможный RPTONLY из исходного расписания: сводка нужна на всех шагах решателя,
+    # в том числе на внутренних шагах работы и отдыха. Для кратких шагов RSM может округлять время.
+    out += ['RPTONLYO']
     steps: List[RegimeStep] = []
     if work_min == 0:  # проекты, сохранённые до перехода на часовые режимы
         work_min = 60.0
@@ -174,7 +173,7 @@ def summary_block(wells: Sequence[str], well_vectors: Sequence[str] = ('WBHP', '
     Список имён в одной записи tNavigator читает как «скважина i j k» и выдаёт соединения только первой скважины
     (так в диагностике этапа 0 пропали соединения скв. 2-3)."""
     names = ' '.join(f"'{w}'" for w in wells)
-    out = ['SUMMARY']
+    out = ['SUMMARY', 'RPTONLYO']
     for v in well_vectors:
         out += [v, f'{names} /']
     for v in conn_vectors:
