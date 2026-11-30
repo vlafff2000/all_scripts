@@ -58,6 +58,56 @@ def test_start_requires_something_clear_when_nothing_found():
         adapt_loop.start(p, tempfile.gettempdir(), {}, SimpleNamespace(), None)
 
 
+@pytest.mark.parametrize('mode', ['intervals', 'full'])
+def test_start_passes_selected_snapshots_to_grouped_run(tmp_path, monkeypatch, mode):
+    from dataclasses import dataclass
+    from datetime import datetime
+    from schedule_pxg.gdi_adapt import grouped, model_phases
+
+    @dataclass
+    class Study:
+        wname: str
+        date: datetime
+
+    model = tmp_path / 'BASE.DATA'
+    executable = tmp_path / 'tNavigator-con'
+    model.write_text('model')
+    executable.write_text('executable')
+    work = tmp_path / 'work'
+    selected = {'W1@2024-01-10': object()}
+    seen = {}
+
+    class Loop:
+        def __init__(self, *args, **kwargs):
+            seen.update(kwargs)
+            self.workdir = str(work)
+            self.state = {'status': 'idle'}
+
+    class Thread:
+        def __init__(self, **kwargs):
+            pass
+        def start(self):
+            pass
+
+    project = SimpleNamespace(adapt={}, save=lambda folder: None)
+    cfg = SimpleNamespace(all_dates=False, dep_criterion_for=lambda well: ('dp2', None))
+    monkeypatch.setattr(adapt_loop, 'defaults', lambda *_: {'exe': str(executable), 'model': str(model), 'workdir': str(work)})
+    monkeypatch.setattr(adapt_loop, 'chosen_for_kit', lambda *_: [('W1', Study('W1', datetime(2024, 1, 10)))])
+    monkeypatch.setattr(adapt_loop.tnav_run, 'exe_problem', lambda *_: None)
+    monkeypatch.setattr(adapt_loop.tnav_run, 'gpu_plan', lambda *_: {'use': False, 'note': ''})
+    monkeypatch.setattr(model_phases, 'model_pvt', lambda *args, **kwargs: None)
+    monkeypatch.setattr(adapt_loop.gdi_runs, 'find_snapshots', lambda path: path)
+    monkeypatch.setattr(adapt_loop, 'load_snapshots', lambda path: selected)
+    monkeypatch.setattr(grouped, 'GroupedBatch', Loop)
+    monkeypatch.setattr(adapt_loop.threading, 'Thread', Thread)
+    try:
+        adapt_loop.start(project, str(tmp_path), {'run_mode': mode, 'snapshots': 'manual.pkl'}, None, cfg)
+        assert seen['snapshots'] is selected
+        assert project.adapt['tnav']['snapshots'] == 'manual.pkl'
+    finally:
+        adapt_loop.LOOPS.clear()
+
+
 class TestBatchIncludeOneDate:
     DATES = [{'date': '2013-01-16', 'results': {'228': {'inc': 1.5, 'd': 1e-5}}},
              {'date': '2025-12-04', 'results': {'341': {'inc': 0.8, 'd': None}, '36': {'inc': 2.0, 'd': 2e-5}}}]
