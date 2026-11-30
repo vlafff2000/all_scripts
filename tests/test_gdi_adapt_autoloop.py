@@ -126,7 +126,7 @@ class TestLoop(unittest.TestCase):
         orig = al.next_mult
         al.next_mult = lambda hist, limit, bounds: (math.log(1e-6), True)             # всегда тянет мульт в сторону худшей ошибки
         try:
-            lp = self.loop(threshold_pct=0.001, max_iter=12, metric='regimes')
+            lp = self.loop(threshold_pct=0.001, max_iter=12, metric='regimes', stall_stop=True, min_gain_pct=-1e9)
             st = lp.run()
         finally:
             al.next_mult = orig
@@ -145,6 +145,33 @@ class TestLoop(unittest.TestCase):
         self.assertGreater(al.curve_floor_pct(q, noisy), 2.0)                           # разброс 8-10 % по двум режимам
         self.assertTrue(np.isnan(al.curve_floor_pct(q[:2], smooth[:2])))                # меньше трёх точек: шум не определён
 
+    def test_noise_does_not_stop_above_threshold_and_dfac_is_refined(self):
+        # 7 % > 5 %, хотя разброс фактических точек больше ошибки. Пробуем следующий DFAC.
+        lp = al.AutoLoop(self.data, os.path.join(self.tmp.name, 'work'), FakeRunner(), [make_gdi()[0]],
+                         self.cfg, pvt(), al.LoopSettings(threshold_pct=5, max_iter=3, noise_tol_pct=1), restart=7)
+        lp._initial_mults = lambda: {'W1': {'inc': 0.3661, 'd': 2.23e-5, 'source': 'формула'}}
+        def iteration(k, mults, label):
+            err = [83.1, 7.0, 4.0][min(k, 2)]
+            row = dict(err=err, err_dp2=err, err_dep=err, e=0.1, floor_pct=7.0,
+                       phase_notes=[], a_model=0.3, a_gdi=0.5, b_model=0.002, b_gdi=0.0005)
+            return {'k': k, 'label': label, 'mults': mults or {}, 'wells': {'W1': row}}
+        lp._iteration = iteration
+        state = lp.run()
+        self.assertEqual(state['stop_reason'], 'все скважины в пределах порога')
+        self.assertEqual(len(state['iterations']), 3)
+        self.assertLess(state['iterations'][2]['mults']['W1']['d'], state['iterations'][1]['mults']['W1']['d'])
+        self.assertEqual(state['iterations'][2]['wells']['W1']['err'], 4.0)
+
+    def test_zero_iteration_limit_explains_why_only_baseline_ran(self):
+        lp = self.loop(threshold_pct=5, max_iter=0)
+        state = lp.run()
+        self.assertEqual(state['status'], 'done')
+        self.assertEqual(state['stop_reason'], 'лимит итераций')
+
+    def test_stall_counter_is_ignored_when_stall_stop_is_disabled(self):
+        lp = self.loop(threshold_pct=5, max_iter=5, stall_stop=False)
+        self.assertFalse(lp._stalled('W1', {'W1': 10}, {'W1': {'k': 1}}))
+
     def test_pinned_well_is_detected_and_explained(self):
         # депрессия модели не зависит от дебита, ошибка в тысячи процентов не меняется от мульта: скважина прижата, подбор бесполезен
         lp = self.loop(threshold_pct=5.0, max_iter=6)
@@ -160,7 +187,7 @@ class TestLoop(unittest.TestCase):
         orig = al.next_mult
         al.next_mult = lambda hist, limit, bounds: (hist[-1][0] - math.log(limit), True)   # всегда шаг вниз на лимит: ошибка растёт
         try:
-            st = self.loop(threshold_pct=0.001, max_iter=12, metric='regimes').run()
+            st = self.loop(threshold_pct=0.001, max_iter=12, metric='regimes', stall_stop=True, min_gain_pct=-1e9).run()
         finally:
             al.next_mult = orig
         self.assertEqual(st['stop_reason'], 'нет улучшения')
@@ -306,6 +333,20 @@ class TestBatch(unittest.TestCase):
         g[1].date = datetime(2014, 1, 20)
         return g
 
+    def test_resume_retries_date_above_current_threshold(self):
+        import json
+        os.makedirs(self.work, exist_ok=True)
+        old = {'status': 'done', 'dates': [
+            {'date': '2014-01-20', 'wells': ['W2'], 'status': 'done', 'results': {'W2': {'err': 7.0}}},
+            {'date': '2014-01-14', 'wells': ['W1'], 'status': 'done', 'results': {'W1': {'err': 3.0}}}]}
+        with open(os.path.join(self.work, 'batch.json'), 'w') as f:
+            json.dump(old, f)
+        batch = al.AutoBatch(self.data, self.work, FakeRunner(), self.gdis(), self.cfg, pvt(),
+                             al.LoopSettings(threshold_pct=5))
+        by_date = {item['date']: item for item in batch.state['dates']}
+        self.assertEqual(by_date['2014-01-20']['status'], 'queued')
+        self.assertEqual(by_date['2014-01-14']['status'], 'done')
+
     def test_date_without_fit_does_not_stop_queue(self):
         # на дате ни для одной скважины не подобрались мульты: дата помечается и очередь идёт дальше (ночной запуск не встаёт на одной дате)
         orig = al.AutoLoop._initial_mults
@@ -375,10 +416,11 @@ class TestBatch(unittest.TestCase):
         later = [c for c in calls if c[1] != 7]
         self.assertTrue(later and all(isinstance(c[1], int) for c in later))          # ранняя дата: шаг из RSM поздней, а не ручной
         n = len(calls)
-        # продолжение: всё выполнено - новых прогонов нет
+        # Продолжение не повторяет даты в пределах порога, но возвращает в очередь остальные.
+        retry = any(not all(w in x['results'] and x['results'][w]['err'] <= 2.0 for w in x['wells']) for x in st['dates'])
         b2 = al.AutoBatch(self.data, self.work, R(), self.gdis(), self.cfg, pvt(), al.LoopSettings(threshold_pct=2.0), restart=7)
         b2.run()
-        self.assertEqual(len(calls), n)
+        self.assertEqual(len(calls) > n, retry)
 
     def test_missing_restart_for_first_date_is_clear_error(self):
         b = al.AutoBatch(self.data, self.work, FakeRunner(), self.gdis(), self.cfg, pvt())
