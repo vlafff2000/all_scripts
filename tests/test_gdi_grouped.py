@@ -39,6 +39,8 @@ def test_group_schedule_preserves_history_and_retries_only_failed_study(tmp_path
     assert '111.0' in text and '222.0' in text and '250000.0' in text and 'W2 0.9' in text
     assert '30 JAN' in text and 'W1\tOPEN\tGRAT\t1*\t1*\t1.0' in text
     assert first['study_steps'][day(14)][1].end == day(14).replace(hour=2, minute=30)
+    assert text.count('0.0416666667 /') == 3 and text.count('0.0208333333 /') == 3
+    assert text.rindex('0.0208333333 /') < text.rindex('250000.0')  # последний отдых до возврата истории
 
     kept = {(day(10), 'W1'): {'inc': 2, 'd': 3}}
     retry = grouped.build_case(model, work, {day(14): studies[day(14)]}, {}, settings, fixed=kept)
@@ -53,7 +55,7 @@ def test_group_rejects_original_events_inside_test(tmp_path):
     make_model(root)
     with pytest.raises(grouped.cb.CaseError, match='перекрывает'):
         grouped.build_case(str(root / 'BASE.DATA'), str(tmp_path / 'work'),
-                           {day(29): [study(29, 'W1', 111, 222)]}, {}, LoopSettings(step_days=1))
+                           {day(29): [study(29, 'W1', 111, 222)]}, {}, LoopSettings(work_min=720))
 
 
 def test_group_uses_relative_increments_for_repeated_well(tmp_path):

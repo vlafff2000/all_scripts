@@ -45,7 +45,7 @@ class TestSchedule(unittest.TestCase):
     def test_regimes_then_history_restored(self):
         text, steps, rep = rr.build_test_schedule(SCHED, START, {'A': [300000.0, 400000.0], 'B': [250000.0]}, [('A', 2.5, 1e-5)])
         self.assertEqual(rep['hist_rates'], {'A': 100000.0, 'B': 200000.0})
-        self.assertEqual([(s.well, s.k, s.q, s.end.day) for s in steps], [('A', 0, 300000.0, 15), ('B', 0, 250000.0, 15), ('A', 1, 400000.0, 16)])
+        self.assertEqual([(s.well, s.k, s.q, s.end) for s in steps], [('A', 0, 300000.0, datetime(2014, 1, 14, 1)), ('B', 0, 250000.0, datetime(2014, 1, 14, 1)), ('A', 1, 400000.0, datetime(2014, 1, 14, 2, 30))])
         self.assertIn('WPIMULT\nA\t2.5\t/', text)
         self.assertIn('WDFAC\nA\t1.00000000e-05\t/', text)
         self.assertLess(text.index('WPIMULT'), text.index('300000.0'))     # мульт - до первого режима, на той же дате
@@ -53,7 +53,7 @@ class TestSchedule(unittest.TestCase):
         self.assertIn('15 JAN 2014\t/', text)
         self.assertEqual(text.count('200000.0'), 2)                        # исходная строка до даты ГДИ и возврат истории после режима
         self.assertTrue(text.rstrip().split('\n')[-1].startswith('-- GDM-ADAPT'))
-        self.assertEqual(len(scan_dates(text.split('\n'))), 6)
+        self.assertEqual(len(scan_dates(text.split('\n'))), 4)
 
     def test_timed_regimes_work_and_shut_via_tstep(self):
         # режим как при реальном ГДИ: час работы на дебите режима, 30 минут остановки (WELOPEN SHUT), затем следующий режим
@@ -61,9 +61,9 @@ class TestSchedule(unittest.TestCase):
                                                   work_min=60, rest_min=30)
         self.assertEqual([(s.well, s.k, s.end) for s in steps],
                          [('A', 0, datetime(2014, 1, 14, 1, 0)), ('B', 0, datetime(2014, 1, 14, 1, 0)), ('A', 1, datetime(2014, 1, 14, 2, 30))])
-        self.assertEqual(text.split('\n').count('TSTEP'), 3)                           # работа 1, остановка, работа 2; после последнего режима сразу возврат истории
-        self.assertIn('0.0416667', text)
-        self.assertIn('0.0208333', text)
+        self.assertEqual(text.split('\n').count('TSTEP'), 4)                           # работа и остановка после каждого режима
+        self.assertIn('0.0416666667', text)
+        self.assertIn('0.0208333333', text)
         self.assertIn('WELOPEN', text)
         self.assertIn('A\tSHUT', text)
         # внутри блока режимов нет дат, кроме даты ГДИ и закрывающей
@@ -75,10 +75,11 @@ class TestSchedule(unittest.TestCase):
         self.assertIn('200000.0', tail)
 
     def test_work_steps_split_regime_into_hourly_tsteps(self):
-        # режим 3 ч = три TSTEP по часу на одном дебите; давления читаются на конце всей работы, остановка и следующий режим после
+        # Час работы делится на три шага; общее время режима не увеличивается.
         text, steps, _ = rr.build_test_schedule(SCHED, START, {'A': [300000.0, 400000.0]}, None, work_min=60, rest_min=30, work_steps=3)
-        self.assertEqual([(s.k, s.end) for s in steps], [(0, datetime(2014, 1, 14, 3, 0)), (1, datetime(2014, 1, 14, 6, 30))])
-        self.assertEqual(text.split('\n').count('TSTEP'), 3 + 1 + 3)                  # 3 часа работы, остановка, 3 часа работы
+        self.assertEqual([(s.k, s.end) for s in steps], [(0, datetime(2014, 1, 14, 1, 0)), (1, datetime(2014, 1, 14, 2, 30))])
+        self.assertEqual(text.split('\n').count('TSTEP'), 3 + 1 + 3 + 1)
+        self.assertIn('0.0138888889', text)  # 20 минут
         self.assertEqual(text.count('300000.0'), 1)                                    # WCONHIST режима пишется один раз
 
     def test_model_regimes_reads_fractional_days(self):

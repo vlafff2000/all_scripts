@@ -47,9 +47,9 @@ class LoopSettings:
     stall_stop: bool = False                    # остановка по «нет улучшения» (по умолчанию выключена: гоняем до порога или до лимита итераций)
     metric: str = 'dp2'                         # 'dp2' (индикаторная кривая ΔP², по умолчанию) | 'regimes' (депрессия по режимам)
     step_days: int = 1
-    work_min: float = 0.0                       # > 0: режимы ГДИ через TSTEP: минут работы на режиме (0 - режим сутки)
-    work_steps: int = 1                         # режим работает work_steps TSTEP по work_min минут (3 шага по 60 мин = режим 3 ч)
-    rest_min: float = 30.0                      # минут остановки скважины между режимами (при work_min > 0)
+    work_min: float = 60.0                      # общая длительность работы одного режима, мин
+    work_steps: int = 1                         # число расчётных шагов внутри одного режима
+    rest_min: float = 30.0                      # остановка после каждого режима, мин
 
     def thr(self, w: str) -> float:
         return float(self.well_threshold.get(w, self.threshold_pct))

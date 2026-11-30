@@ -173,7 +173,7 @@ def add_report_dates(files: Sequence[List[str]], extra: Sequence[datetime]) -> T
 
 
 def build_case(src_data: str, workdir: str, start: datetime, regimes: Dict[str, Sequence[float]], mults: Optional[list] = None,
-               wells: Optional[Sequence[str]] = None, name: str = 'T', step_days: int = 1, extra_lines: Sequence[str] = (), work_min: float = 0.0,
+               wells: Optional[Sequence[str]] = None, name: str = 'T', step_days: int = 1, extra_lines: Sequence[str] = (), work_min: float = 60.0,
                rest_min: float = 30.0, work_steps: int = 1, prefix_only: bool = False) -> dict:
     """Пишет в workdir копию модели под тестовый прогон. Возвращает {data, include, steps, model_start, hist_rates, notes}."""
     src_data = os.path.abspath(src_data)
