@@ -141,7 +141,7 @@ class TestSchedule(unittest.TestCase):
         self.assertIn('0.0208333333', text)
         self.assertIn('WELOPEN', text)
         self.assertIn('A\tSHUT', text)
-        self.assertLess(text.index('RPTONLYO'), text.index('300000.0'))
+        self.assertNotIn('RPTONLYO', text.splitlines())
         self.assertNotIn('RPTONLY', text.splitlines())
         # внутри блока режимов нет дат, кроме даты ГДИ и закрывающей
         self.assertEqual(len(scan_dates(text.split('\n'))), 4)
@@ -159,10 +159,11 @@ class TestSchedule(unittest.TestCase):
         self.assertIn('0.0138888889', text)  # 20 минут
         self.assertEqual(text.count('300000.0'), 1)                                    # WCONHIST режима пишется один раз
 
-    def test_enable_summary_after_original_schedule_options(self):
+    def test_preserve_original_summary_options(self):
         text, _, _ = rr.build_test_schedule(SCHED, START, {'A': [300000.0]}, extra_lines=['RPTONLY'])
         lines = text.splitlines()
-        assert lines.index('RPTONLY') < lines.index('RPTONLYO') < lines.index('TSTEP')
+        assert lines.index('RPTONLY') < lines.index('TSTEP')
+        assert 'RPTONLYO' not in lines
 
     def test_model_regimes_reads_fractional_days(self):
         # реальный RSM (tNavigator 22.3): время с двумя знаками, округлено вниз: ожидаемые 0.0417, 0.1042, 0.1667, 0.2292, 0.2917 сут
@@ -211,7 +212,8 @@ class TestSchedule(unittest.TestCase):
         self.assertIn("'sch_t1.inc'", s)
         self.assertNotIn('ALL', s)
         self.assertIn("CTFAC\n'1' /\n'2' /\n/", s)                       # соединения - по записи на скважину
-        self.assertIn('SUMMARY\nRPTONLYO\n', s)
+        self.assertIn('SUMMARY\n', s)
+        self.assertNotIn('RPTONLYO', s.splitlines())
         with self.assertRaises(ValueError):
             rr.replace_include(d, 'nope.inc', 'x')
 
