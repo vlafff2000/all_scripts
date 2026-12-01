@@ -34,8 +34,9 @@ interface Hover { z: number; cx: number; cy: number; x: number }
 
 /** Одна скважина: ось глубины (а.о. или MD) и треки с общей шкалой 0…1; перфорация — полоса слева.
  *  Колесо — масштаб около курсора, перетаскивание — сдвиг, двойной щелчок — сброс; шкала общая у всех скважин, подсказка по наведению. */
-function WellLog({ name, tracks, perf, zMin, zMax, h, mode, alt, hz, onHover, onView, onReset }: {
+export function WellLog({ name, tracks, perf, zMin, zMax, h, mode, alt, hz, onHover, onView, onReset, showGwc, showLabels }: {
   name: string; tracks: Track[]; perf: FactWell['perforation']; zMin: number; zMax: number; h: number
+  showGwc: boolean; showLabels: boolean
   mode: Mode; alt: number | null; hz: number | null; onHover: (z: number | null) => void; onView: (lo: number, hi: number) => void; onReset: () => void
 }) {
   const md = mode === 'md' && alt !== null
@@ -95,7 +96,7 @@ function WellLog({ name, tracks, perf, zMin, zMax, h, mode, alt, hz, onHover, on
       const pf = (t.perf || []).filter(q => z <= Math.max(q.top, q.bottom) && z >= Math.min(q.top, q.bottom))
       if (pf.length) out.push(t.title + ': перфорация ' + pf.map(q => fmt(q.top) + ' … ' + fmt(q.bottom)).join('; ') + ' м а.о.')
       const bar = t.bars.find(b => z <= Math.max(b.top, b.bottom) && z >= Math.min(b.top, b.bottom))
-      const g = t.gwc.filter(q => q.z !== null && Math.abs((q.z as number) - z) <= near)
+      const g = (showGwc ? t.gwc : []).filter(q => q.z !== null && Math.abs((q.z as number) - z) <= near)
       const parts = [bar ? `${t.sub.startsWith('Sg') ? 'Sg' : 'Кг'} ${fmt(bar.v, 2)} (${fmt(bar.top)} … ${fmt(bar.bottom)})` : '', ...g.map(q => `${q.label} ${fmt(q.z)}`)].filter(Boolean)
       if (parts.length) out.push(t.title + ' · ' + t.sub + ': ' + parts.join('; '))
     })
@@ -120,19 +121,34 @@ function WellLog({ name, tracks, perf, zMin, zMax, h, mode, alt, hz, onHover, on
         const x0 = AXIS + 16 + i * (W + PAD)
         return <g key={i}>
           <rect x={x0} y={HEAD} width={W} height={h} fill="none" stroke="var(--chart-axis)" />
-          {t.bars.map((b, k) => <rect key={k} x={x0} width={Math.max(0, Math.min(1, b.v)) * W} y={y(b.top)} height={Math.max(1, y(b.bottom) - y(b.top))} fill="var(--map-gas)" opacity={0.8} stroke="var(--chart-surface)" strokeWidth={0.5} />)}
-          {t.gwc.map((g, k) => g.z === null ? null : <g key={k}>
+          {t.bars.map((b, k) => {
+            const width = Math.max(0, Math.min(1, b.v)) * W
+            const height = Math.max(1, y(b.bottom) - y(b.top))
+            const text = `${fmt(b.v * 100, 1)}%`
+            const size = Math.min(12, height - 2, (W - 8) / (text.length * .62))
+            return <g key={k}>
+              <rect x={x0} width={width} y={y(b.top)} height={height} fill="var(--map-gas)" opacity={0.8} stroke="var(--chart-surface)" strokeWidth={0.5}>
+                <title>{`${fmt(b.top)}–${fmt(b.bottom)} м а.о. · ${text}`}</title>
+              </rect>
+              {showLabels && Number.isFinite(b.v) && size >= 7 && <text x={x0 + W / 2} y={y(b.top) + height / 2}
+                textAnchor="middle" dominantBaseline="central" fontSize={size} fontWeight="700" fill="#111"
+                stroke="#fff" strokeWidth="2" paintOrder="stroke" pointerEvents="none">{text}</text>}
+            </g>
+          })}
+          {showGwc && t.gwc.map((g, k) => g.z === null ? null : <g key={k}>
             <line x1={x0} x2={x0 + W} y1={y(g.z)} y2={y(g.z)} stroke={t.color || 'var(--map-water)'} strokeWidth={2.5} strokeDasharray={k ? '5 3' : undefined} />
             <text x={x0 + W - 3} y={y(g.z) - 3} textAnchor="end" fontSize={10} fill="var(--chart-ink)">{g.label + ' ' + fmt(md ? toD(g.z) : g.z)}</text></g>)}
           {t.perf && t.perf.map((q, k) => <rect key={'p' + k} x={x0 + W - 7} width={6} y={y(Math.max(q.top, q.bottom))} height={Math.max(2, Math.abs(y(q.top) - y(q.bottom)))} fill={t.color || 'var(--chart-accent)'} opacity={0.9} stroke="var(--chart-surface)" strokeWidth={0.5} />)}
           {t.note && <text x={x0 + 4} y={HEAD + 14} fontSize={10} fill="var(--chart-muted)">{t.note}</text>}
         </g>
       })}
-      {hline !== null && <line x1={AXIS} x2={width} y1={hline} y2={hline} stroke="var(--chart-ink)" strokeDasharray="3 3" opacity={0.6} />}
+      {hline !== null && <line data-export-omit="true" x1={AXIS} x2={width} y1={hline} y2={hline} stroke="var(--chart-ink)" strokeDasharray="3 3" opacity={0.6} />}
       </g>
       {tracks.map((t, i) => { const x0 = AXIS + 16 + i * (W + PAD)
-        return <g key={'h' + i}><text x={x0} y={HEAD - 20} fontSize={11} fontWeight={700} fill="var(--chart-ink)">{t.title}</text>
-          <text x={x0} y={HEAD - 8} fontSize={10} fill="var(--chart-muted)">{t.sub}</text></g> })}
+        return <g key={'h' + i}><text x={x0} y={HEAD - 20} fontSize={11} fontWeight={700} fill="var(--chart-ink)"
+          textLength={t.title.length > 23 ? W - 4 : undefined} lengthAdjust="spacingAndGlyphs">{t.title}<title>{t.title}</title></text>
+          <text x={x0} y={HEAD - 8} fontSize={10} fill="var(--chart-muted)"
+          textLength={t.sub.length > 25 ? W - 4 : undefined} lengthAdjust="spacingAndGlyphs">{t.sub}<title>{t.sub}</title></text></g> })}
     </svg>
     {tip && <div role="tooltip" style={{ position: 'fixed', left: tip.cx + 14, top: tip.cy + 14, zIndex: 30, pointerEvents: 'none', maxWidth: 360, fontSize: 12,
       background: 'var(--surface)', color: 'var(--ink)', border: '1px solid var(--line)', borderRadius: 6, padding: '6px 8px', boxShadow: '0 4px 14px var(--shadow)' }}>
@@ -143,7 +159,7 @@ function WellLog({ name, tracks, perf, zMin, zMax, h, mode, alt, hz, onHover, on
 }
 
 /** Выносная легенда справа от планшетов (тоже SVG, попадает в PNG): цвет каждой модели, критерий газа текстом, смысл линий. */
-function Legend({ entries, criterion }: { entries: { color: string; text: string }[]; criterion: string }) {
+export function Legend({ entries, criterion, showGwc }: { entries: { color: string; text: string }[]; criterion: string; showGwc: boolean }) {
   const crit = wrapText('Критерий газа: ' + criterion, 34)
   const rowsTop = HEAD + 14
   const critTop = rowsTop + (entries.length + 1) * 18 + 16
@@ -153,40 +169,80 @@ function Legend({ entries, criterion }: { entries: { color: string; text: string
     <svg width={250} height={Math.max(height, HEAD + 200)} role="img" aria-label="Легенда планшета"
       style={{ background: 'var(--chart-surface)', border: '1px solid var(--line)', borderRadius: 6, flex: '0 0 auto' }}>
       <text x={8} y={HEAD - 20} fontSize={11} fontWeight={700} fill="var(--chart-ink)">Легенда</text>
-      {[{ color: 'var(--map-water)', text: 'ГВК факт (ГИС по пачкам)' }, ...entries].map((e, i) => <g key={i}>
-        <line x1={8} x2={36} y1={rowsTop + i * 18 - 4} y2={rowsTop + i * 18 - 4} stroke={e.color} strokeWidth={2.5} />
-        <text x={42} y={rowsTop + i * 18} fontSize={11} fill="var(--chart-ink)">{e.text}</text></g>)}
+      {[{ color: 'var(--map-water)', text: showGwc ? 'ГВК факт (ГИС по пачкам)' : 'ГИС, факт' }, ...entries].map((e, i) => <g key={i}>
+        {showGwc ? <line x1={8} x2={36} y1={rowsTop + i * 18 - 4} y2={rowsTop + i * 18 - 4} stroke={e.color} strokeWidth={2.5} />
+          : <rect x={8} y={rowsTop + i * 18 - 11} width={12} height={10} fill={e.color} />}
+        <text x={42} y={rowsTop + i * 18} fontSize={11} fill="var(--chart-ink)"
+          textLength={e.text.length > 30 ? 198 : undefined} lengthAdjust="spacingAndGlyphs">{e.text}</text></g>)}
       {crit.map((line, i) => <text key={'c' + i} x={8} y={critTop + i * 14} fontSize={10} fill="var(--chart-muted)">{line}</text>)}
-      <line x1={8} x2={36} y1={ruleTop} y2={ruleTop} stroke="var(--chart-ink)" strokeWidth={2} />
+      {showGwc && <><line x1={8} x2={36} y1={ruleTop} y2={ruleTop} stroke="var(--chart-ink)" strokeWidth={2} />
       <text x={42} y={ruleTop + 4} fontSize={10} fill="var(--chart-muted)">граница ячейки модели</text>
       <line x1={8} x2={36} y1={ruleTop + 18} y2={ruleTop + 18} stroke="var(--chart-ink)" strokeWidth={2} strokeDasharray="5 3" />
-      <text x={42} y={ruleTop + 22} fontSize={10} fill="var(--chart-muted)">интерполяция Sg</text>
+      <text x={42} y={ruleTop + 22} fontSize={10} fill="var(--chart-muted)">интерполяция Sg</text></>}
     </svg>
   )
 }
 
-/** PNG из SVG планшетов: переменные цвета подставляются из текущей темы, планшеты идут в ряд на белом/тёмном фоне темы. */
-function savePng(box: HTMLElement | null, name: string) {
-  const svgs = Array.from(box?.querySelectorAll('svg') || [])
-  if (!svgs.length) return
-  const root = getComputedStyle(document.documentElement)
-  const resolve = (src: string) => src.replace(/var\((--[a-z0-9-]+)\)/g, (_m, v: string) => root.getPropertyValue(v).trim() || '#888')
-  const scale = 2, gap = 12
-  const items = svgs.map(sv => ({ w: Number(sv.getAttribute('width')), h: Number(sv.getAttribute('height')), xml: resolve(new XMLSerializer().serializeToString(sv)) }))
-  const W2 = items.reduce((a, i) => a + i.w + gap, -gap), H2 = Math.max(...items.map(i => i.h))
-  const canvas = document.createElement('canvas'); canvas.width = W2 * scale; canvas.height = H2 * scale
-  const ctx = canvas.getContext('2d')!; ctx.scale(scale, scale)
-  ctx.fillStyle = root.getPropertyValue('--bg').trim() || '#fff'; ctx.fillRect(0, 0, W2, H2)
-  let x = 0, left = items.length
-  items.forEach(i => {
-    const img = new Image(); const px = x
-    img.onload = () => {
-      ctx.drawImage(img, px, 0, i.w, i.h)
-      if (--left === 0) canvas.toBlob(b => { if (b) saveBlobAs(b, name + '.png').catch(() => undefined) })
-    }
-    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(i.xml.includes('xmlns=') ? i.xml : i.xml.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"'))
-    x += i.w + gap
+/** Экспортный лист: светлая тема, все видимые планшеты и легенда в одном векторном SVG. */
+export function exportSheet(box: HTMLElement | null): { svg: string; width: number; height: number } {
+  const sources = Array.from(box?.querySelectorAll('svg') || [])
+  if (!sources.length) throw new Error('Сначала постройте планшет.')
+  const colors: Record<string, string> = {
+    '--chart-surface': '#fff', '--chart-ink': '#1b2a31', '--chart-muted': '#52646d',
+    '--chart-grid': '#e5ecee', '--chart-axis': '#9aaab0', '--chart-accent': '#0f7d86',
+    '--map-water': '#2a78d6', '--map-gas': '#e63946', '--line': '#c9d4d7'
+  }
+  const margin = 24, gap = 16, heading = 40
+  const items = sources.map(source => {
+    const clone = source.cloneNode(true) as SVGSVGElement
+    clone.querySelectorAll('[data-export-omit]').forEach(node => node.remove())
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
+    clone.style.background = '#fff'
+    clone.style.cursor = 'default'
+    const xml = new XMLSerializer().serializeToString(clone)
+      .replace(/var\((--[a-z0-9-]+)\)/g, (_match, variable: string) => colors[variable] ?? '#596b70')
+    return { width: Number(source.getAttribute('width')), height: Number(source.getAttribute('height')), xml }
   })
+  const width = 2 * margin + items.reduce((sum, item) => sum + item.width, 0) + gap * (items.length - 1)
+  const height = 2 * margin + heading + Math.max(...items.map(item => item.height))
+  let x = margin
+  const content = items.map(item => {
+    const result = `<g transform="translate(${x},${margin + heading})">${item.xml}</g>`
+    x += item.width + gap
+    return result
+  }).join('')
+  return { width, height, svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="white"/><text x="${margin}" y="${margin + 22}" fill="#1b2a31" font-family="Arial, sans-serif" font-size="20" font-weight="700">Планшет ГИС и ГВК</text><g font-family="Arial, sans-serif">${content}</g></svg>` }
+}
+
+export async function saveTablet(box: HTMLElement | null, kind: 'svg' | 'png') {
+  const sheet = exportSheet(box)
+  if (kind === 'svg') {
+    await saveBlobAs(new Blob([sheet.svg], { type: 'image/svg+xml;charset=utf-8' }), 'планшет_ГИС.svg')
+    return
+  }
+  const scale = 300 / 96
+  if (sheet.width * scale > 16000 || sheet.height * scale > 16000)
+    throw new Error('Изображение слишком широкое для PNG. Сохраните SVG или выберите меньше скважин.')
+  const image = new Image()
+  const url = URL.createObjectURL(new Blob([sheet.svg], { type: 'image/svg+xml;charset=utf-8' }))
+  try {
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve()
+      image.onerror = () => reject(new Error('Не удалось подготовить изображение планшета.'))
+      image.src = url
+    })
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.ceil(sheet.width * scale)
+    canvas.height = Math.ceil(sheet.height * scale)
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('Не удалось создать изображение.')
+    context.drawImage(image, 0, 0, canvas.width, canvas.height)
+    const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(
+      value => value ? resolve(value) : reject(new Error('Не удалось сохранить PNG.')), 'image/png'))
+    await saveBlobAs(blob, 'планшет_ГИС.png')
+  } finally {
+    URL.revokeObjectURL(url)
+  }
 }
 
 interface Item { fact: FactWell; perfs: Record<string, ModelPerfRow>; profiles: { model: ModelEntry; p: WellProfile | null; stepDate: string; err?: string }[] }
@@ -222,6 +278,8 @@ export default function Planshet() {
   const [hidden, setHidden] = useState<string[]>([])                // скрытые модели
   const boxRef = useRef<HTMLDivElement>(null)
   const [notes, setNotes] = useState<string[]>([])
+  const [showGwc, setShowGwc] = useState(true)
+  const [showLabels, setShowLabels] = useState(false)
   const [mode, setMode] = useState<Mode>('tvdss')
   const [hz, setHz] = useState<number | null>(null)       // общая линия наведения у всех скважин
   const [msg, setMsg] = useState('')
@@ -395,19 +453,22 @@ export default function Planshet() {
               {' '}свой ГВК <input style={{ width: 70 }} placeholder="м а.о." value={hand[o.well] || ''} onChange={e => setHand({ ...hand, [o.well]: e.target.value })} /></span>)}
             <button disabled={busy} onClick={build} title="Пересчитать отметки с заданными альтитудами">Применить альтитуды</button>
             {models.map(m => <label key={m.id}><input type="checkbox" checked={!hidden.includes(m.id)} onChange={() => setHidden(hidden.includes(m.id) ? hidden.filter(x => x !== m.id) : [...hidden, m.id])} /> {m.name}</label>)}
+            <label><input type="checkbox" checked={showGwc} onChange={e => setShowGwc(e.target.checked)} /> Линии ГВК</label>
+            <label><input type="checkbox" checked={showLabels} onChange={e => setShowLabels(e.target.checked)} /> Газонасыщенность, %</label>
             <select value={mode} onChange={e => setMode(e.target.value as Mode)} title="Шкала глубины">
               <option value="tvdss">TVDSS (м а.о.)</option><option value="md">MD (от стола)</option></select>
             <button onClick={() => zoom(0.7)} title="Приблизить">＋</button><button onClick={() => zoom(1.4)} title="Отдалить">－</button>
             <button onClick={resetView} title="Сбросить масштаб (двойной щелчок по планшету)">Сбросить масштаб</button>
-            <button onClick={() => savePng(boxRef.current, 'планшет_ГВК')}>Сохранить PNG</button>
+            <button onClick={() => guard(() => saveTablet(boxRef.current, 'png'))}>Выгрузить PNG · высокое разрешение</button>
+            <button onClick={() => guard(() => saveTablet(boxRef.current, 'svg'))}>Выгрузить SVG</button>
           </div>
           <div ref={boxRef} style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
             {wellsOut.map((o, i) => <WellLog key={o.well} name={o.well} tracks={trackSets[i]} perf={o.perf} zMin={zMin} zMax={zMax} h={560}
-              mode={mode} alt={o.items[0]?.fact.altitude ?? null} hz={hz} onHover={setHz} onView={setView} onReset={resetView} />)}
-            <Legend criterion={critText(built ?? crit)} entries={models.filter(m => !hidden.includes(m.id)).map(m => ({ color: seriesColor(models.indexOf(m)), text: 'Модель ' + m.name }))} />
+              mode={mode} alt={o.items[0]?.fact.altitude ?? null} hz={hz} showGwc={showGwc} showLabels={showLabels} onHover={setHz} onView={setView} onReset={resetView} />)}
+            <Legend showGwc={showGwc} criterion={critText(built ?? crit)} entries={models.filter(m => !hidden.includes(m.id)).map(m => ({ color: seriesColor(models.indexOf(m)), text: 'Модель ' + m.name }))} />
           </div>
           <p className="muted small">Глубины — абсолютные отметки, вниз — меньше (со знаком минус); шкала глубины и шкалы 0…1 одинаковые у всех скважин. Узкая полоса слева — перфорация. Колесо мыши — масштаб, перетаскивание — сдвиг, двойной щелчок — сброс; подсказка — по наведению. MD = альтитуда − отметка (для наклонной скважины приближение).
-            Линия цвета воды — ГВК: у факта по пачкам из базы ГИС, у каждой модели — свой цвет (легенда справа): сверху вниз, граница ячейки (сплошная) и интерполяция Sg (пунктир). Газ — по критерию, который указан в легенде; критерий применяется при «Построить».</p>
+            Подписи в слишком коротких интервалах появляются при увеличении масштаба. Линия цвета воды — ГВК: у факта по пачкам из базы ГИС, у каждой модели — свой цвет (легенда справа): сверху вниз, граница ячейки (сплошная) и интерполяция Sg (пунктир). Газ — по критерию, который указан в легенде; критерий применяется при «Построить».</p>
           {rowsOut.length > 1 && <Tables scope="sched-planshet-gwc" tables={[tableOf('gwc', 'ГВК по скважинам',
             ['Скважина', ['Замер', 'date'], 'Сезон', ['Альтитуда, м', 'number', 1], ['ГВК факт, м', 'text'], ...models.filter(m => !hidden.includes(m.id)).map(m => 'ГВК ' + m.name + ', м')],
             rowsOut.map(({ it, tracks }) => [it.fact.well, it.fact.date || null, it.fact.season || null, it.fact.altitude, ...tracks.map(t => { const z = gwcOf(t); return z.length ? z.map(v => fmt(v)).join('; ') : null })]))]} />}
