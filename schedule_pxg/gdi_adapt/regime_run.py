@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import re
+import fnmatch
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -40,6 +41,27 @@ def cut_schedule(text: str, start: datetime, preserve_mults: bool = False) -> Li
                     return lines[:b['start']]
                 return lines[:i] + ['/']               # дата в середине блока: закрываем блок перед ней
     return lines
+
+
+def events_on_date(text: str, start: datetime) -> List[str]:
+    """Исходные команды после даты ГДИ до следующей календарной даты.
+
+    В блоке из нескольких DATES команды относятся только к последней дате. Не повторяем
+    временные шаги: они сместили бы начало исследования и исказили всё расписание.
+    """
+    lines = strip_marked(text.splitlines())
+    blocks = scan_dates(lines)
+    out = []
+    for i, block in enumerate(blocks):
+        if not block['items'] or block['items'][-1][1] != start:
+            continue
+        end = blocks[i + 1]['start'] if i + 1 < len(blocks) else len(lines)
+        part = lines[block['end'] + 1:end]
+        if any(_clean(line).upper() in ('TSTEP', 'TIME', 'END') for line in part):
+            raise ValueError(f'На дату ГДИ {start:%d.%m.%Y} исходное расписание содержит TSTEP, TIME или END. '
+                             'Невозможно безопасно совместить его с режимами ГДИ.')
+        out.extend(part)
+    return out
 
 
 _BLOCKS = ('WCONHIST', 'WCONPROD', 'DATES', 'WELSPECS', 'COMPDAT', 'COMPDATMD', 'WPIMULT', 'WDFAC', 'WEFAC', 'GCONPROD')
@@ -79,6 +101,33 @@ def last_hist_gas_rates(lines: Sequence[str], wells: Sequence[str]) -> Dict[str,
     return out
 
 
+def last_well_status(lines: Sequence[str], wells: Sequence[str]) -> Dict[str, str]:
+    """Последний явный статус всей скважины; адресные изменения отдельных соединений не учитываются."""
+    statuses, block = {}, None
+    for raw in lines:
+        line = _clean(raw)
+        if not line:
+            continue
+        upper = line.upper()
+        if upper in (*_BLOCKS, 'WELOPEN'):
+            block = upper
+            continue
+        if line == '/':
+            block = None
+            continue
+        if block not in ('WCONHIST', 'WELOPEN'):
+            continue
+        tokens = _expand_repeats(line.replace('/', ' ').split())
+        if len(tokens) < 2:
+            continue
+        well, status = tokens[0].strip("'\""), tokens[1].strip("'\"").upper()
+        if status in ('OPEN', 'SHUT', 'STOP') and (block != 'WELOPEN' or len(tokens) == 2):
+            for name in wells:
+                if fnmatch.fnmatchcase(name, well):
+                    statuses[name] = status
+    return statuses
+
+
 class NoHistoryError(ValueError):
     """У скважин нет дебита истории (WCONHIST GRAT) до даты ГДИ: тестовое расписание строить не от чего."""
 
@@ -97,7 +146,8 @@ class RegimeStep:
 
 def build_test_schedule(text: str, start: datetime, regimes: Dict[str, Sequence[float]], mults: Optional[list] = None,
                         step_days: int = 1, extra_lines: Sequence[str] = (), prior_text: str = '', work_min: float = 60.0,
-                        rest_min: float = 30.0, nextstep: float = 0.005, work_steps: int = 1) -> Tuple[str, List[RegimeStep], dict]:
+                        rest_min: float = 30.0, nextstep: float = 0.005, work_steps: int = 1,
+                        day_lines: Sequence[str] = (), day_history: Optional[Sequence[str]] = None) -> Tuple[str, List[RegimeStep], dict]:
     """Расписание тестового прогона. regimes: {скважина: [дебиты режимов, ст. м³/сут]}; mults: [(скважина, приращение WPIMULT, D|None)]
     на дату start; extra_lines - дополнительные ключевые слова на дату start (например COMPDAT для проверки смены интервала).
     Один режим — work_min минут работы и rest_min минут остановки; давление читается в конце работы.
@@ -105,13 +155,17 @@ def build_test_schedule(text: str, start: datetime, regimes: Dict[str, Sequence[
     step_days сохранён для совместимости вызовов, но не определяет длительность режима."""
     nl = '\r\n' if '\r\n' in text else '\n'
     base = cut_schedule(text, start)
+    original = events_on_date(text, start) + list(day_lines)
     wells = list(regimes)
-    hist = last_hist_gas_rates(prior_text.splitlines() + base, wells)       # prior_text - расписание из предыдущих include
+    history = prior_text.splitlines() + base + list(day_history if day_history is not None else original) + list(extra_lines)
+    hist = last_hist_gas_rates(history, wells)
+    statuses = last_well_status(history, wells)
     miss = [w for w in wells if w not in hist]
     if miss:
         raise NoHistoryError(miss)
     kmax = max(len(q) for q in regimes.values())
     out = list(base) + [MARK + ' (начало) тестовый прогон по режимам ГДИ', 'DATES', f'{_fmt(start)}\t/', '/']
+    out += original
     if mults:
         out += _keywords(start, mults, False)
     out += list(extra_lines)
@@ -143,7 +197,7 @@ def build_test_schedule(text: str, start: datetime, regimes: Dict[str, Sequence[
             out += ['WELOPEN'] + [f'{w}\tSHUT\t/' for w in shut] + ['/']
             if rest_min:
                 out += ['TSTEP', f'{rest_d} /']
-        out += ['WCONHIST'] + [f'{w}\tOPEN\tGRAT\t1*\t1*\t{hist[w]:.1f}\t1*\t/' for w in wells] + ['/']
+        out += ['WCONHIST'] + [f'{w}\t{statuses.get(w, "OPEN")}\tGRAT\t1*\t1*\t{hist[w]:.1f}\t1*\t/' for w in wells] + ['/']
         total_d = kmax * (work_all + rest_min) / 1440.0
         out += ['DATES', f'{_fmt(start + timedelta(days=int(total_d) + 1))}\t/', '/', MARK + ' (конец) тестовый прогон по режимам ГДИ', '']
         return nl.join(out), steps, {'hist_rates': hist, 'n_steps': len(steps), 'start': start}

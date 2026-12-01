@@ -58,6 +58,51 @@ class TestCase(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_date_controls_across_include_boundary_are_preserved(self):
+        with open(os.path.join(self.src, 'sch_b.inc'), 'w', encoding='utf-8') as f:
+            f.write('DATES\n 10 JAN 2014 /\n 14 JAN 2014 /\n/\n')
+        with open(os.path.join(self.src, 'sch_c.inc'), 'w', encoding='utf-8') as f:
+            f.write('WCONHIST\nW1 OPEN GRAT 2* 333000 /\nW2 OPEN GRAT 2* 444000 /\n/\n'
+                    'DATES\n 30 JAN 2014 /\n/\nWCONHIST\nW2 SHUT GRAT 2* 0 /\n/\n')
+        case = cb.build_case(self.data, os.path.join(self.tmp.name, 'w'), START,
+                             {'W1': [123000]}, [('W1', 2, None)])
+        text = open(case['include'], encoding='utf-8').read()
+        self.assertIn('W2 OPEN GRAT 2* 444000 /', text)
+        self.assertLess(text.index('W2 OPEN GRAT 2* 444000 /'), text.index('123000.0'))
+        self.assertLess(text.index('W1 OPEN GRAT 2* 333000 /'), text.index('WPIMULT'))
+        self.assertEqual(case['hist_rates']['W1'], 333000)
+        self.assertNotIn('W2 SHUT GRAT', text)
+
+    def test_other_wells_keep_prior_schedule_without_blanket_shut(self):
+        case = cb.build_case(self.data, os.path.join(self.tmp.name, 'w'), START, {'W1': [123000]})
+        data = open(case['data'], encoding='utf-8').read()
+        schedule = open(case['include'], encoding='utf-8').read()
+        self.assertIn(os.path.join(self.src, 'sch_a.inc').replace('\\', '/'), data)
+        self.assertIn('W2\tOPEN\tGRAT', open(os.path.join(self.src, 'sch_a.inc'), encoding='utf-8').read())
+        self.assertNotIn('W2\tSHUT', schedule)
+        self.assertNotIn('*\tSHUT', schedule)
+
+    def test_date_include_with_time_advance_is_rejected(self):
+        child = os.path.join(self.src, 'on_day.inc')
+        with open(child, 'w', encoding='utf-8') as f:
+            f.write('DATES\n 15 JAN 2014 /\n/\n')
+        with open(os.path.join(self.src, 'sch_b.inc'), 'w', encoding='utf-8') as f:
+            f.write("DATES\n 14 JAN 2014 /\n/\nINCLUDE\n'on_day.inc' /\nDATES\n 30 JAN 2014 /\n/\n")
+        with self.assertRaisesRegex(cb.CaseError, 'изменение времени'):
+            cb.build_case(self.data, os.path.join(self.tmp.name, 'w'), START, {'W1': [123000]})
+
+    def test_date_include_controls_are_used_for_restoring_tested_well(self):
+        child = os.path.join(self.src, 'on_day.inc')
+        with open(child, 'w', encoding='utf-8') as f:
+            f.write('WCONHIST\nW1 OPEN GRAT 2* 333000 /\nW2 OPEN GRAT 2* 444000 /\n/\n')
+        with open(os.path.join(self.src, 'sch_b.inc'), 'w', encoding='utf-8') as f:
+            f.write("DATES\n 14 JAN 2014 /\n/\nINCLUDE\n'on_day.inc' /\nDATES\n 30 JAN 2014 /\n/\n")
+        case = cb.build_case(self.data, os.path.join(self.tmp.name, 'w'), START, {'W1': [123000]})
+        text = open(case['include'], encoding='utf-8').read()
+        self.assertIn(child.replace('\\', '/'), text)
+        self.assertEqual(case['hist_rates']['W1'], 333000)
+        self.assertIn('W1\tOPEN\tGRAT\t1*\t1*\t333000.0', text)
+
     def test_build_case_cuts_at_gdi_date_and_keeps_original(self):
         before = {n: open(os.path.join(self.src, n), encoding='utf-8').read() for n in os.listdir(self.src)}
         work = os.path.join(self.tmp.name, 'work')

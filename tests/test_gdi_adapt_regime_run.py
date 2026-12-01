@@ -34,6 +34,55 @@ START = datetime(2014, 1, 14)
 
 
 class TestSchedule(unittest.TestCase):
+    def test_preserves_other_wells_controls_on_gdi_date(self):
+        schedule = SCHED.replace(' 14 JAN 2014 /\n 20 JAN 2014 /\n/',
+            ' 14 JAN 2014 /\n/\nWCONHIST\nA OPEN GRAT 2* 120000 /\nB OPEN GRAT 2* 220000 /\n/\n'
+            'WCONINJH\nC GAS OPEN 50000 /\n/\nDATES\n 20 JAN 2014 /\n/')
+        text, _, rep = rr.build_test_schedule(schedule, START, {'A': [300000, 400000]})
+        self.assertIn('B OPEN GRAT 2* 220000 /', text)
+        self.assertIn('C GAS OPEN 50000 /', text)
+        self.assertLess(text.index('B OPEN GRAT 2* 220000 /'), text.index('300000.0'))
+        self.assertLess(text.index('C GAS OPEN 50000 /'), text.index('300000.0'))
+        self.assertEqual(rep['hist_rates']['A'], 120000)
+        self.assertIn('A\tOPEN\tGRAT\t1*\t1*\t120000.0', text)
+        self.assertNotIn('B\tSHUT', text)
+        self.assertNotIn('C\tSHUT', text)
+        # Упрощённое исполнение команд расписания: проверяем состояние B на каждом шаге,
+        # включая остановки A, а не только наличие строки в файле.
+        block, state, observed = None, {}, []
+        for raw in text.splitlines():
+            line = raw.strip()
+            if line in ('WCONHIST', 'WCONINJH', 'WELOPEN', 'TSTEP'):
+                block = line
+            elif line == '/':
+                block = None
+            elif block == 'WCONHIST' and line and not line.startswith('--'):
+                words = rr._expand_repeats(line.replace('/', '').split())
+                if len(words) >= 6:
+                    state[words[0]] = (words[1], float(words[5]))
+            elif block == 'WELOPEN' and line and not line.startswith('--'):
+                words = line.replace('/', '').split()
+                if words and words[0] in state:
+                    state[words[0]] = (words[1], state[words[0]][1])
+            elif block == 'TSTEP' and line.endswith('/'):
+                observed.append(state['B'])
+                block = None
+        self.assertEqual(observed, [('OPEN', 220000)] * 4)
+
+    def test_mid_block_date_does_not_apply_later_events(self):
+        self.assertEqual(rr.events_on_date(SCHED, START), [])
+
+    def test_tested_well_returns_to_shut_status_after_gdi(self):
+        schedule = SCHED.replace(' 14 JAN 2014 /\n 20 JAN 2014 /\n/',
+            ' 14 JAN 2014 /\n/\nWELOPEN\nA SHUT /\n/\nDATES\n 20 JAN 2014 /\n/')
+        text, _, _ = rr.build_test_schedule(schedule, START, {'A': [300000]})
+        tail = text[text.rindex('WCONHIST'):]
+        self.assertIn('A\tSHUT\tGRAT\t1*\t1*\t100000.0', tail)
+
+    def test_rejects_timestep_embedded_on_gdi_date(self):
+        with self.assertRaisesRegex(ValueError, 'невозможно безопасно|Невозможно безопасно'):
+            rr.build_test_schedule(SCHED.replace(' 14 JAN 2014 /\n 20 JAN 2014 /',
+                ' 14 JAN 2014 /\n/\nTSTEP\n 1 /\nDATES\n 20 JAN 2014 /'), START, {'A': [300000]})
     def test_cut_drops_start_date_and_later_blocks_stay_closed(self):
         txt = '\n'.join(rr.cut_schedule(SCHED, START))
         self.assertIn('13 JAN 2014', txt)
