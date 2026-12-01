@@ -34,6 +34,32 @@ START = datetime(2014, 1, 14)
 
 
 class TestSchedule(unittest.TestCase):
+    def test_explicitly_opens_only_tested_well_after_global_shutdown(self):
+        text, _, _ = rr.build_test_schedule(SCHED, START, {'A': [300000, 400000, 500000]},
+                                            extra_lines=['WELOPEN', "'*' SHUT /", '/'])
+        # Упрощённая модель версии, где WCONHIST меняет контроль, но не отменяет WELOPEN SHUT.
+        # Проверяем состояние до каждого TSTEP: работа, отдых, работа, отдых, работа, отдых.
+        current, block, at_steps = {'A': 'OPEN', 'B': 'OPEN'}, '', []
+        for raw in text.splitlines():
+            line = raw.strip()
+            if line in ('WELOPEN', 'WCONHIST', 'WCONINJH', 'TSTEP'):
+                block = line
+            elif line == '/':
+                block = ''
+            elif block == 'WELOPEN' and line.endswith('/'):
+                fields = line.rstrip('/').split()
+                well, status = fields[0].strip("'\""), fields[1]
+                self.assertEqual(len(fields), 2)  # без координат: не открываем перфорации
+                for name in current:
+                    if well in ('*', name):
+                        current[name] = status
+            elif block == 'TSTEP' and line.endswith('/'):
+                at_steps.append(dict(current))
+                block = ''
+        self.assertEqual([x['A'] for x in at_steps], ['OPEN', 'SHUT'] * 3)
+        self.assertEqual([x['B'] for x in at_steps], ['SHUT'] * 6)
+        self.assertEqual(current['A'], 'SHUT')  # исходное состояние после '*' SHUT
+
     def test_preserves_other_wells_controls_on_gdi_date(self):
         schedule = SCHED.replace(' 14 JAN 2014 /\n 20 JAN 2014 /\n/',
             ' 14 JAN 2014 /\n/\nWCONHIST\nA OPEN GRAT 2* 120000 /\nB OPEN GRAT 2* 220000 /\n/\n'
