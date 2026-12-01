@@ -30,6 +30,8 @@ jobs:
           python -m pip install pandas pyarrow numpy scipy openpyxl matplotlib xlsxwriter xlrd odfpy starlette uvicorn pytest httpx pdfplumber
       - name: Tests on generated source files
         run: python -m pytest -q tests
+      - name: Standalone balance model
+        run: PYTHONPATH=apps/balance_model python -m pytest -q apps/balance_model/tests
   charts-drift:
     # Копия графиков Атласа (pxg_core/web-ui/chart) не должна отставать: правило единообразия. Не блокирует остальное, но краснеет.
     runs-on: ubuntu-22.04

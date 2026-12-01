@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Вход в балансовую модель</title>
+<style>
+  body { margin: 3rem auto; max-width: 24rem; padding: 1rem; font: 1rem system-ui; color-scheme: light dark; }
+  input, button { margin-top: .6rem; padding: .6rem; font: inherit; }
+  input { display: block; width: 90%; }
+</style>
+<main>
+  <h1>Балансовая модель</h1>
+  <form id="login">
+    <label>Пароль<input id="password" type="password" autocomplete="current-password" required></label>
+    <button>Войти</button>
+    <p id="message" role="alert"></p>
+  </form>
+</main>
+<script>
+  const form = document.getElementById('login');
+  const message = document.getElementById('message');
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = form.querySelector('button');
+    button.disabled = true;
+    try {
+      const response = await fetch('/login', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({password: document.getElementById('password').value})
+      });
+      if (response.ok) location.replace('/');
+      else message.textContent = (await response.json()).error;
+    } catch {
+      message.textContent = 'Не удалось связаться с приложением.';
+    } finally {
+      button.disabled = false;
+    }
+  });
+</script>
+</html>
