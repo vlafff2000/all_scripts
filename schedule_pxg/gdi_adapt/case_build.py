@@ -172,6 +172,24 @@ def add_report_dates(files: Sequence[List[str]], extra: Sequence[datetime]) -> T
     return files, n
 
 
+def _expand_day_includes(lines: Sequence[str], folder: str, seen=()) -> List[str]:
+    """Раскрывает INCLUDE для поиска режима скважины, не меняя выдаваемое расписание."""
+    expanded, cursor = [], 0
+    for i, j, name in include_records(lines):
+        expanded.extend(lines[cursor:i])
+        path = _abs(name, folder)
+        canonical = os.path.realpath(path)
+        if canonical in seen:
+            raise CaseError('Циклический INCLUDE на дату ГДИ: ' + path)
+        text, _ = _read(path)
+        child = text.splitlines()
+        if scan_dates(child) or any(_clean(line).upper() in ('TSTEP', 'TIME', 'END') for line in child):
+            raise CaseError('Вложенный INCLUDE на дату ГДИ содержит изменение времени модели: ' + path)
+        expanded.extend(_expand_day_includes(child, os.path.dirname(path), (*seen, canonical)))
+        cursor = j + 1
+    return expanded + list(lines[cursor:])
+
+
 def build_case(src_data: str, workdir: str, start: datetime, regimes: Dict[str, Sequence[float]], mults: Optional[list] = None,
                wells: Optional[Sequence[str]] = None, name: str = 'T', step_days: int = 1, extra_lines: Sequence[str] = (), work_min: float = 60.0,
                rest_min: float = 30.0, work_steps: int = 1, prefix_only: bool = False) -> dict:
@@ -246,8 +264,27 @@ def build_case(src_data: str, workdir: str, start: datetime, regimes: Dict[str, 
     if prefix_only:
         sched_text, steps, rep = nl.join(rr.cut_schedule(t, start, preserve_mults=True)), [], {'hist_rates': {}}
     else:
+        # Команды даты могут лежать в следующем INCLUDE, после файла, заканчивающегося DATES.
+        # Забираем только начало последующих файлов до следующей даты, сохраняя исходные пути.
+        continuation = []
+        blocks = scan_dates(t.splitlines())
+        if blocks and blocks[-1]['items'] and blocks[-1]['items'][-1][1] == start:
+            for _, _, following_name in recs[len(kept) + 1:]:
+                following_path = _abs(following_name, src_dir)
+                following, _ = _read(following_path)
+                following_lines = abs_includes(following.splitlines(), os.path.dirname(following_path))
+                following_dates = scan_dates(following_lines)
+                prefix = following_lines[:following_dates[0]['start']] if following_dates else following_lines
+                if any(_clean(line).upper() in ('TSTEP', 'TIME', 'END') for line in prefix):
+                    raise CaseError(f'На дату ГДИ {start:%d.%m.%Y} исходное расписание содержит TSTEP, TIME или END. '
+                                    'Невозможно безопасно совместить его с режимами ГДИ.')
+                continuation.extend(prefix)
+                if following_dates:
+                    break
+        history_on_day = _expand_day_includes(rr.events_on_date(t, start) + continuation, src_dir)
         sched_text, steps, rep = rr.build_test_schedule(t, start, regimes, mults, step_days, extra_lines, prior_text=prior_text,
-                                                       work_min=work_min, rest_min=rest_min, work_steps=work_steps)
+                                                       work_min=work_min, rest_min=rest_min, work_steps=work_steps,
+                                                       day_lines=continuation, day_history=history_on_day)
     os.makedirs(workdir, exist_ok=True)
     with open(os.path.join(workdir, inc_name), 'w', encoding=e if e != 'utf-8-sig' else 'utf-8', newline='') as f:
         f.write(sched_text)
