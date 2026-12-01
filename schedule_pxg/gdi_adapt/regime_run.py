@@ -189,6 +189,10 @@ def build_test_schedule(text: str, start: datetime, regimes: Dict[str, Sequence[
                     rows.append(f'{w}\tOPEN\tGRAT\t1*\t1*\t{regimes[w][k]:.1f}\t1*\t/')
                     steps.append(RegimeStep(w, k, float(regimes[w][k]), t_end))
             out += ['WCONHIST'] + rows + ['/']
+            # В исходной истории встречается WELOPEN '*' SHUT. Явно открываем только
+            # скважины текущего режима: WCONHIST OPEN не во всех версиях снимает прежний SHUT.
+            # Без координат WELOPEN меняет статус скважины, а не закрытые перфорации.
+            out += ['WELOPEN'] + [f'{w}\tOPEN\t/' for w in wells if k < len(regimes[w])] + ['/']
             if nextstep:
                 out += ['NEXTSTEP', f'{nextstep:g} /']
             for _ in range(ns):
@@ -198,6 +202,9 @@ def build_test_schedule(text: str, start: datetime, regimes: Dict[str, Sequence[
             if rest_min:
                 out += ['TSTEP', f'{rest_d} /']
         out += ['WCONHIST'] + [f'{w}\t{statuses.get(w, "OPEN")}\tGRAT\t1*\t1*\t{hist[w]:.1f}\t1*\t/' for w in wells] + ['/']
+        resume_open = [w for w in wells if statuses.get(w, 'OPEN') == 'OPEN']
+        if resume_open:
+            out += ['WELOPEN'] + [f'{w}\tOPEN\t/' for w in resume_open] + ['/']
         total_d = kmax * (work_all + rest_min) / 1440.0
         out += ['DATES', f'{_fmt(start + timedelta(days=int(total_d) + 1))}\t/', '/', MARK + ' (конец) тестовый прогон по режимам ГДИ', '']
         return nl.join(out), steps, {'hist_rates': hist, 'n_steps': len(steps), 'start': start}
