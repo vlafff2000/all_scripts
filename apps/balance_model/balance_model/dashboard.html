@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Балансовая модель</title>
+<style>
+  body { margin: 2rem auto; max-width: 66rem; padding: 0 1rem; font: 1rem system-ui; color-scheme: light dark; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+  button { padding: .55rem .85rem; font: inherit; }
+  textarea { display: block; width: 100%; box-sizing: border-box; margin: .5rem 0 1rem; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { text-align: left; padding: .4rem; border-bottom: 1px solid GrayText; }
+  .scroll { overflow: auto; max-height: 28rem; }
+  canvas { width: 100%; height: auto; }
+</style>
+<main>
+  <header><h1>Балансовая модель</h1><button id="logout">Выйти</button></header>
+  <details open>
+    <summary>Исходное состояние, суточные расходы и измерения</summary>
+    <p>Расход в млн м³/сут. Положительные значения — закачка, отрицательные — отбор. Давление в кгс/см².</p>
+    <label>Загрузить исходные данные JSON <input id="upload" type="file" accept=".json,application/json"></label>
+    <label>Исходные данные<textarea id="input" rows="12" spellcheck="false"></textarea></label>
+    <button id="run">Рассчитать</button>
+  </details>
+  <p id="status" role="status"></p>
+  <section id="results" hidden>
+    <h2>Пластовое давление, кгс/см²</h2>
+    <canvas id="chart" width="1040" height="330" aria-label="График пластового давления"></canvas>
+    <p id="metrics"></p>
+    <p><button id="json">Скачать JSON</button> <button id="csv">Скачать CSV</button></p>
+    <div class="scroll"><table>
+      <thead><tr><th>Дата</th><th>Зона · расчёт</th><th>Зона · факт</th><th>Объект · расчёт</th><th>Объект · факт</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+  </section>
+</main>
+<script>
+  addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+  const el = id => document.getElementById(id);
+  const fields = ['date', 'inner_pressure', 'inner_pressure_fact', 'object_pressure', 'object_pressure_fact'];
+  const fmt = value => value == null ? '—' : new Intl.NumberFormat('ru', {maximumFractionDigits: 3}).format(value);
+  let result;
+  async function get(url, options) {
+    const response = await fetch(url, options);
+    if (response.status === 401) {
+      location.replace('/');
+      throw new Error('Войдите снова.');
+    }
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    return data;
+  }
+  get('/inputs').then(data => el('input').value = JSON.stringify(data, null, 2))
+    .catch(error => el('status').textContent = error.message);
+  el('upload').onchange = async () => {
+    const file = el('upload').files[0];
+    if (file) el('input').value = (await file.text()).replace(/^\uFEFF/, '');
+  };
+  el('logout').onclick = async () => {
+    await fetch('/logout', {method: 'POST'});
+    location.replace('/');
+  };
+  el('run').onclick = async () => {
+    el('run').disabled = true;
+    el('status').textContent = 'Расчёт…';
+    el('results').hidden = true;
+    try {
+      const data = JSON.parse(el('input').value);
+      result = await get('/api/v1/balance/calculate', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)
+      });
+      const tbody = el('rows');
+      tbody.replaceChildren();
+      for (const row of result.rows) {
+        const tr = tbody.insertRow();
+        for (const key of fields) tr.insertCell().textContent = key === 'date' ? row[key] : fmt(row[key]);
+      }
+      const {inner_pressure: zone, object_pressure: field} = result.comparison;
+      el('metrics').textContent = `Среднеквадратичная ошибка · зона ${fmt(zone.rmse)} (${zone.count} замеров) · объект ${fmt(field.rmse)} (${field.count} замеров)`;
+      el('results').hidden = false;
+      draw(result.rows);
+      el('status').textContent = `Рассчитано суток: ${result.rows.length - 1}`;
+    } catch (error) {
+      el('status').textContent = error.message;
+    } finally {
+      el('run').disabled = false;
+    }
+  };
+  function draw(rows) {
+    const ctx = el('chart').getContext('2d');
+    const series = [
+      ['inner_pressure', '#247fdf', 'Зона · расчёт'],
+      ['object_pressure', '#b95b28', 'Объект · расчёт'],
+      ['inner_pressure_fact', '#247fdf', 'Зона · факт'],
+      ['object_pressure_fact', '#b95b28', 'Объект · факт']
+    ].filter(([key]) => rows.some(row => row[key] != null));
+    let min = Infinity, max = -Infinity;
+    for (const row of rows) for (const [key] of series) {
+      if (row[key] != null) { min = Math.min(min, row[key]); max = Math.max(max, row[key]); }
+    }
+    const pad = (max - min) * .06 || 1;
+    min -= pad; max += pad;
+    const x = i => 60 + i * 890 / Math.max(1, rows.length - 1);
+    const y = value => 275 - 235 * (value - min) / (max - min);
+    ctx.clearRect(0, 0, 1040, 330);
+    ctx.font = '15px system-ui';
+    const ink = getComputedStyle(document.body).color;
+    for (let i = 0; i <= 5; i++) {
+      const value = min + i * (max - min) / 5;
+      ctx.fillStyle = ink;
+      ctx.fillText(fmt(value), 4, y(value) + 4);
+      ctx.strokeStyle = '#8885';
+      ctx.beginPath(); ctx.moveTo(60, y(value)); ctx.lineTo(950, y(value)); ctx.stroke();
+    }
+    ctx.fillText(rows[0].date, 60, 300);
+    if (rows.length > 1) ctx.fillText(rows.at(-1).date, 950, 300);
+    series.forEach(([key, color, label], index) => {
+      ctx.strokeStyle = ctx.fillStyle = color;
+      const isFact = key.endsWith('_fact');
+      ctx.fillText((isFact ? '● ' : '━ ') + label, 60 + index * 205, 20);
+      ctx.beginPath();
+      rows.forEach((row, i) => {
+        if (row[key] == null) return;
+        const h = y(row[key]);
+        if (isFact || rows.length === 1) {
+          ctx.moveTo(x(i) + 4, h); ctx.arc(x(i), h, 4, 0, 2 * Math.PI);
+        } else if (i === 0) ctx.moveTo(x(i), h);
+        else ctx.lineTo(x(i), h);
+      });
+      if (isFact || rows.length === 1) ctx.fill();
+      else { ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1; }
+    });
+  }
+  function download(name, content, type) {
+    const href = URL.createObjectURL(new Blob([content], {type}));
+    const link = document.createElement('a');
+    link.href = href; link.download = name; link.click();
+    setTimeout(() => URL.revokeObjectURL(href), 1000);
+  }
+  el('json').onclick = () => download('balance.json', JSON.stringify(result, null, 2), 'application/json');
+  el('csv').onclick = () => {
+    const keys = Object.keys(result.rows[0]);
+    const lines = result.rows.map(row => keys.map(key => String(row[key] ?? '').replace('.', ',')).join(';'));
+    download('balance.csv', '\uFEFF' + [keys.join(';'), ...lines].join('\r\n'), 'text/csv');
+  };
+</script>
+</html>
