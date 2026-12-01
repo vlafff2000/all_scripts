@@ -349,6 +349,8 @@ def model_regimes(series: dict, steps: Sequence[RegimeStep], model_start: dateti
         bp = _value_near(series[('WBP', st.well)], t, tol)
         point = {'k': st.k, 'q': st.q, 't': t, 'wbhp': bhp, 'wbp': bp, 'dep': bp - bhp}
         point['q_model'] = _value_near(series[('WGPR', st.well)], t, tol)
+        if bhp == 0 and point['q_model'] == 0:
+            point['dep'] = float('nan')
         out.setdefault(st.well, []).append(point)
     return out
 
@@ -360,7 +362,8 @@ def regime_issues(model_rows, result, expected_count):
     if len(model_rows) != expected_count or len(result['dep_model']) != expected_count:
         issues.append('Получены данные не для всех режимов ГДИ.')
     for index, value in enumerate(result['dep_model'], 1):
-        if not np.isfinite(value):
+        point = model_rows[index - 1] if index <= len(model_rows) else {}
+        if not np.isfinite(value) and not (point.get('q_model') == 0 and point.get('wbhp') == 0):
             issues.append(f'Режим {index}: отсутствует модельное давление.')
     for index, regime in enumerate(model_rows, 1):
         if 'q_model' not in regime:
@@ -368,6 +371,8 @@ def regime_issues(model_rows, result, expected_count):
         actual, target = regime['q_model'], regime['q']
         if not np.isfinite(actual):
             issues.append(f'Режим {index}: задано {target:g}, модельный дебит отсутствует в RSM.')
+        elif actual == 0 and target > 0 and regime.get('wbhp') == 0:
+            issues.append(f'Режим {index}: задано {target:g}, в RSM на конце работы WGPR = 0 и WBHP = 0.')
         elif abs(actual - target) > 0.05 * abs(target):
             issues.append(f'Режим {index}: задано {target:g}, получено {actual:g} м³/сут.')
     return issues
@@ -380,7 +385,8 @@ def compare_with_gdi(model_rows: List[dict], p_res_gdi, bhp_gdi, ab_q_units: str
     dep_g = np.asarray(p_res_gdi, float) - np.asarray(bhp_gdi, float)
     wbp = np.array([r['wbp'] for r in model_rows], float)
     wbhp = np.array([r['wbhp'] for r in model_rows], float)
-    dp2_m = wbp ** 2 - wbhp ** 2
+    inactive = np.array([r['wbhp'] == 0 and r.get('q_model') == 0 for r in model_rows])
+    dp2_m = np.where(inactive, np.nan, wbp ** 2 - wbhp ** 2)
     dp2_g = np.asarray(p_res_gdi, float) ** 2 - np.asarray(bhp_gdi, float) ** 2
     q_m = np.array([r.get('q_model', r['q']) for r in model_rows], float)
     a_m, b_m = fit_ab_dp2(q_m, dp2_m, ab_q_units, nonneg_b=True) if len(q_m) >= 2 else (float('nan'), float('nan'))

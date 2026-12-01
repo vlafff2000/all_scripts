@@ -178,6 +178,7 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
         {mode === 'dates' && <p className="muted small">Шаг рестарта берётся из журнала расчёта модели (RESULTS/*.job.log); вручную нужен только если журнала нет. Прогоны идут строго по одному, от поздних дат к ранним (рестарт с ранней даты перезаписывает шаги, нужные для поздних). Порог по скважине задаётся в настройках критерия депрессии и приоритетнее общего.</p>}
       </details>
       {msg && <p className="note">{msg}</p>}
+      {(bs || st)?.gpu_note && <p className="note" role="status">{(bs || st)?.gpu_note}</p>}
       {(bs || st)?.source_restart && <p className="muted small">Последний сохранённый рестарт оригинала: {(bs || st)?.source_restart?.date}, шаг {(bs || st)?.source_restart?.step}.</p>}
       {(bs || st)?.work_restart && <p className="muted small">До сверки рабочей копии: {(bs || st)?.work_restart?.date}, шаг {(bs || st)?.work_restart?.step}.</p>}
       {st?.job && running && <p className="muted small">tNavigator: шаг {st.job.step || '…'}, {fmt(st.job.seconds, 0)} с</p>}
