@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import shutil
 import threading
 import time
 from dataclasses import dataclass, field
@@ -67,13 +68,37 @@ class TnavRunner(Runner):
                  gpu: bool = False):
         self.exe, self.workdir, self.extra, self.timeout, self.on_job, self.gpu = exe, workdir, tuple(extra), timeout, on_job, gpu
         self.gpu_fallback = ''
+        self._checked_zero_gpu = False
+
+    @staticmethod
+    def _mode_samples(case, rsm):
+        steps = case.get('steps') or [step for day in case.get('study_steps', {}).values() for step in day]
+        if not steps:
+            return []
+        try:
+            series = parse_rsm(rsm, ('WGPR', 'WBHP', 'WBP'), {step.well for step in steps})
+            rows = rr.model_regimes(series, steps, case['model_start'])
+            return [point for points in rows.values() for point in points if point['q'] > 0]
+        except (OSError, ValueError, KeyError):
+            # Основной разбор RSM сообщит об отсутствующих или неоднозначных данных.
+            return []
+
+    def _save_run(self, rsm, job, suffix):
+        rsm_stem = os.path.splitext(rsm)[0]
+        shutil.copy2(rsm, f'{rsm_stem}.{suffix}.RSM')
+        if os.path.isfile(job.log_path):
+            shutil.copy2(job.log_path, os.path.join(self.workdir, f'tnav_run.{suffix}.log'))
 
     def run(self, case, restart, label, cancel):
         from . import tnav_run as tr
         base = os.path.splitext(os.path.basename(case['data']))[0]
         flags = tr.probe(self.exe)['flags']
+        rsm = os.path.join(self.workdir, base + '.RSM')
+        zero_retry = False
         while True:
-            use_gpu = self.gpu
+            if cancel.is_set():
+                raise Cancelled()
+            use_gpu = self.gpu and not zero_retry and (not flags or '--use-gpu' in flags)
             job = tr.Job(tr.command(self.exe, case['data'], restart, self.extra, flags, gpu=use_gpu), self.workdir, label, self.timeout,
                          expect=base + '.RSM')
             job.model_start = case.get('model_start')
@@ -97,10 +122,30 @@ class TnavRunner(Runner):
                 self.gpu = False
                 self.gpu_fallback = 'прогон «%s» не удался на GPU (%s): повторён и дальше считается на CPU' % (label, (job.error or '')[:200])
                 continue
-            break
-        if job.status != 'done':
-            raise RuntimeError(job.error or 'прогон не удался')
-        return os.path.join(self.workdir, base + '.RSM')
+            if job.status != 'done':
+                raise RuntimeError(job.error or 'прогон не удался')
+            if zero_retry:
+                self._save_run(rsm, job, 'cpu-check')
+                rows = self._mode_samples(case, rsm)
+                if any(point['q_model'] > 0 and point['wbhp'] > 0 for point in rows):
+                    self.gpu = False
+                    self.gpu_fallback = ('На том же расписании и рестарте CPU вернул рабочий дебит, а GPU — нули. '
+                                         'Следующие прогоны идут на CPU. Результаты сравнения сохранены (.gpu-zero и .cpu-check).')
+                else:
+                    self.gpu_fallback = ('Тот же прогон на CPU не восстановил рабочий дебит. Причина в GPU не подтверждена. '
+                                         'Сводки и журналы сохранены с суффиксами .gpu-zero и .cpu-check.')
+                return rsm
+            if use_gpu and not self._checked_zero_gpu and restart is not None:
+                rows = self._mode_samples(case, rsm)
+                if rows and all(point['q_model'] == 0 and point['wbhp'] == 0 for point in rows):
+                    self._checked_zero_gpu = zero_retry = True
+                    self._save_run(rsm, job, 'gpu-zero')
+                    if case.get('include'):
+                        shutil.copy2(case['include'], os.path.join(self.workdir, 'sch_compare.gpu-zero.inc'))
+                    self.gpu_fallback = ('На рабочих шагах GPU вернул нулевой дебит и нулевое забойное давление. '
+                                         'Проверяю то же расписание и рестарт на CPU.')
+                    continue
+            return rsm
 
 
 class Cancelled(Exception):

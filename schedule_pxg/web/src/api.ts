@@ -457,7 +457,7 @@ export interface LoopWell {
 }
 export interface LoopMult { inc: number; d: number | null; source?: string; problems?: string[] }
 export interface LoopIter { k: number; label: string; mults: Record<string, LoopMult>; wells: Record<string, LoopWell>; at: string }
-interface RestartStatus { source_restart?: { step: number; date: string }; work_restart?: { step: number; date: string } }
+interface RestartStatus { gpu_note?: string; source_restart?: { step: number; date: string }; work_restart?: { step: number; date: string } }
 export interface LoopState extends RestartStatus {
   id: string; status: 'idle' | 'running' | 'done' | 'failed' | 'cancelled'; message: string; stop_reason: string; date: string; wells: string[]
   iterations: LoopIter[]; thresholds: Record<string, number>; metric: string; skipped?: Record<string, string>; skipped_dates?: string[]
