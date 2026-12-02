@@ -269,7 +269,9 @@ def start(p, folder: str, opts: dict, sel, cfg: Config) -> dict:
                             run_mode == 'full' and bool(opts.get('manual_group')), snapshots=snaps)
         entry['batch'] = True
     elif batch:
-        loop = autoloop.AutoBatch(model, work, runner, group, cfg, pvt, st, restart, journal, snaps, bool(opts.get('accept_formula')))
+        # Старые проекты могли сохранять «принять по формуле»: адаптация теперь
+        # всегда проверяет выбранные исследования на модели до лимита итераций.
+        loop = autoloop.AutoBatch(model, work, runner, group, cfg, pvt, st, restart, journal, snaps, False)
         entry['batch'] = True
     else:
         loop = autoloop.AutoLoop(model, work, runner, group, cfg, pvt, st, restart, journal, snapshots=autoloop.snapshots_for(snaps, group))

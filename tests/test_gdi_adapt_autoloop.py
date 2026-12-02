@@ -110,19 +110,20 @@ class TestLoop(unittest.TestCase):
         lp = self.loop(threshold_pct=2.0, max_iter=8, metric='regimes')
         st = lp.run()
         self.assertEqual(st['status'], 'done', st)
-        self.assertEqual(st['stop_reason'], 'все скважины в пределах порога')
-        last = st['iterations'][-1]
+        self.assertEqual(st['stop_reason'], 'лимит итераций')
+        self.assertEqual(len(st['iterations']), 9)
         for w, m in TRUE_M.items():
-            self.assertAlmostEqual(last['mults'][w]['inc'], m, delta=0.05 * m)
-            self.assertLessEqual(last['wells'][w]['err'], 2.0)
+            best = lp.best(w)
+            self.assertAlmostEqual(best['mults'][w]['inc'], m, delta=0.05 * m)
+            self.assertLessEqual(best['wells'][w]['err'], 2.0)
         self.assertEqual(st['iterations'][0]['mults'], {})                                       # базовый прогон без мультов
         self.assertGreater(st['iterations'][0]['wells']['W1']['err'], 50)
         self.assertEqual(lp.runner.calls[0][1], 7)                                               # шаг рестарта передан
         self.assertAlmostEqual(lp.journal.total('W1'), TRUE_M['W1'], delta=0.15)                # журнал: лучший итог
         self.assertTrue(os.path.exists(os.path.join(self.tmp.name, 'work', 'loop.json')))
 
-    def test_bad_steps_go_back_to_best_pair_and_stall_stops(self):
-        # шаг, ухудшающий ошибку, не должен уводить цикл: после него шаг считается от лучшей пары, трёх неудач подряд хватает для остановки
+    def test_bad_steps_go_back_to_best_pair_until_iteration_limit(self):
+        # Шаг после ухудшения считается от лучшей пары; старая настройка остановки по застою не сокращает подбор.
         orig = al.next_mult
         al.next_mult = lambda hist, limit, bounds: (math.log(1e-6), True)             # всегда тянет мульт в сторону худшей ошибки
         try:
@@ -130,8 +131,8 @@ class TestLoop(unittest.TestCase):
             st = lp.run()
         finally:
             al.next_mult = orig
-        self.assertEqual(st['stop_reason'], 'нет улучшения')
-        self.assertLess(len(st['iterations']), 13)                                  # остановилось раньше лимита 12
+        self.assertEqual(st['stop_reason'], 'лимит итераций')
+        self.assertEqual(len(st['iterations']), 13)
         best = min(it['wells']['W1']['err'] for it in st['iterations'] if it['k'] > 0)
         self.assertEqual(st['iterations'][1]['wells']['W1']['err'], best)                # лучшей остаётся стартовая пара по формуле
         mults = [it['mults']['W1']['inc'] for it in st['iterations'] if it['k'] > 0]
@@ -157,8 +158,8 @@ class TestLoop(unittest.TestCase):
             return {'k': k, 'label': label, 'mults': mults or {}, 'wells': {'W1': row}}
         lp._iteration = iteration
         state = lp.run()
-        self.assertEqual(state['stop_reason'], 'все скважины в пределах порога')
-        self.assertEqual(len(state['iterations']), 3)
+        self.assertEqual(state['stop_reason'], 'лимит итераций')
+        self.assertEqual(len(state['iterations']), 4)
         self.assertLess(state['iterations'][2]['mults']['W1']['d'], state['iterations'][1]['mults']['W1']['d'])
         self.assertEqual(state['iterations'][2]['wells']['W1']['err'], 4.0)
 
@@ -168,9 +169,31 @@ class TestLoop(unittest.TestCase):
         self.assertEqual(state['status'], 'done')
         self.assertEqual(state['stop_reason'], 'лимит итераций')
 
-    def test_stall_counter_is_ignored_when_stall_stop_is_disabled(self):
-        lp = self.loop(threshold_pct=5, max_iter=5, stall_stop=False)
-        self.assertFalse(lp._stalled('W1', {'W1': 10}, {'W1': {'k': 1}}))
+    def test_refines_after_threshold_and_retains_best_iteration(self):
+        lp = al.AutoLoop(self.data, os.path.join(self.tmp.name, 'work'), FakeRunner(), [make_gdi()[0]],
+                         self.cfg, pvt(), al.LoopSettings(threshold_pct=5, max_iter=3), restart=7)
+        lp._initial_mults = lambda: {'W1': {'inc': 1.0, 'd': 2e-5, 'source': 'формула'}}
+        def iteration(k, mults, label):
+            err = [20.0, 4.0, 2.0, 3.0][k]
+            row = dict(err=err, err_dp2=err, err_dep=err, e=0.1, phase_notes=[],
+                       a_model=0.4, a_gdi=0.5, b_model=0.002, b_gdi=0.0005)
+            return {'k': k, 'label': label, 'mults': mults or {}, 'wells': {'W1': row}}
+        lp._iteration = iteration
+        state = lp.run()
+        self.assertEqual([it['wells']['W1']['err'] for it in state['iterations']], [20.0, 4.0, 2.0, 3.0])
+        self.assertEqual(state['stop_reason'], 'лимит итераций')
+        self.assertEqual(lp.best('W1')['k'], 2)
+
+    def test_new_nearby_pair_avoids_previously_run_values(self):
+        best = {'inc': 1.0, 'd': 0.0002}
+        tried = {al.pair_key(best)}
+        bounds = ((0.5, 2.0), (0.0, 0.001))
+        for _ in range(8):
+            pair = al.explore_pair(best, tried, bounds)
+            self.assertNotIn(al.pair_key(pair), tried)
+            self.assertTrue(bounds[0][0] <= pair['inc'] <= bounds[0][1])
+            self.assertTrue(bounds[1][0] <= pair['d'] <= bounds[1][1])
+            tried.add(al.pair_key(pair))
 
     def test_pinned_well_is_detected_and_explained(self):
         # депрессия модели не зависит от дебита, ошибка в тысячи процентов не меняется от мульта: скважина прижата, подбор бесполезен
@@ -182,16 +205,16 @@ class TestLoop(unittest.TestCase):
         ok = {'err': 3315.0, 'dep_model': [1.0, 2.0, 3.0], 'dep_gdi': [0.69, 1.67, 3.63]}      # модель растёт с дебитом: это обычная неудача
         self.assertFalse(lp._pinned('W1', ok, [(0.0, 0.5), (2.0, 0.5)]))
 
-    def test_formula_start_stops_after_two_failed_refinements_with_short_first_step(self):
-        # лучшая остаётся формула (итерация 1): после двух неудачных доработок скважина останавливается, первый шаг не больше ×1,5
+    def test_formula_start_continues_after_failed_refinements_with_short_first_step(self):
+        # Первое уточнение ограничено, неудачные попытки не прекращают цикл.
         orig = al.next_mult
         al.next_mult = lambda hist, limit, bounds: (hist[-1][0] - math.log(limit), True)   # всегда шаг вниз на лимит: ошибка растёт
         try:
             st = self.loop(threshold_pct=0.001, max_iter=12, metric='regimes', stall_stop=True, min_gain_pct=-1e9).run()
         finally:
             al.next_mult = orig
-        self.assertEqual(st['stop_reason'], 'нет улучшения')
-        self.assertLessEqual(len(st['iterations']), 5)                                      # базовый + формула + 2 неудачи (+1 запас у второй скважины)
+        self.assertEqual(st['stop_reason'], 'лимит итераций')
+        self.assertEqual(len(st['iterations']), 13)
         m = [it['mults']['W1']['inc'] for it in st['iterations'] if it['k'] > 0]
         self.assertLessEqual(abs(math.log(m[1] / m[0])), math.log(1.5) + 1e-6)             # первая доработка от формулы короткая
 
@@ -338,7 +361,7 @@ class TestBatch(unittest.TestCase):
         os.makedirs(self.work, exist_ok=True)
         old = {'status': 'done', 'dates': [
             {'date': '2014-01-20', 'wells': ['W2'], 'status': 'done', 'results': {'W2': {'err': 7.0}}},
-            {'date': '2014-01-14', 'wells': ['W1'], 'status': 'done', 'results': {'W1': {'err': 3.0}}}]}
+            {'date': '2014-01-14', 'wells': ['W1'], 'status': 'done', 'runs': 4, 'results': {'W1': {'err': 3.0}}}]}
         with open(os.path.join(self.work, 'batch.json'), 'w') as f:
             json.dump(old, f)
         batch = al.AutoBatch(self.data, self.work, FakeRunner(), self.gdis(), self.cfg, pvt(),

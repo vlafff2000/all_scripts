@@ -77,7 +77,7 @@ def test_group_uses_relative_increments_for_repeated_well(tmp_path):
     (False, True, False, 'full', False), (False, True, 2, 'full', False), (False, True, 3, 'full', False),
     (False, False, False, 'full', True), (False, False, False, 'intervals', True),
 ])
-def test_group_batch_retries_only_above_threshold(tmp_path, monkeypatch, manual, refine, invalid, mode, with_snapshots):
+def test_group_batch_continues_after_threshold(tmp_path, monkeypatch, manual, refine, invalid, mode, with_snapshots):
     import json
     import threading
 
@@ -160,8 +160,8 @@ def test_group_batch_retries_only_above_threshold(tmp_path, monkeypatch, manual,
         try:
             assert pending.wait(5)
             assert len(calls) == 1
-            assert [(row['date'], row['well']) for row in batch.state['manual_pending']] == [('2014-01-14', 'W2')]
-            batch.submit([dict(date='2014-01-14', well='W2', inc=4, d=5)])
+            assert [(row['date'], row['well']) for row in batch.state['manual_pending']] == [('2014-01-10', 'W1'), ('2014-01-14', 'W2')]
+            batch.submit([dict(date='2014-01-10', well='W1', inc=2, d=3), dict(date='2014-01-14', well='W2', inc=4, d=5)])
             thread.join(5)
         finally:
             batch.stop()
@@ -173,9 +173,11 @@ def test_group_batch_retries_only_above_threshold(tmp_path, monkeypatch, manual,
         assert ('W2', 'ручной снимок', True) in used
         assert 'W2' not in fallback_calls and not hasattr(snap, 'attached')
         assert 'W1' in fallback_calls
-    assert [call[0] for call in calls] == [5] * (3 if refine and invalid != 2 else 2)
-    assert set(calls[0][1]) == {day(10), day(14)} and set(calls[1][1]) == {day(14)}
-    assert '111.0' not in calls[1][2] and '30 JAN' not in calls[1][2]
+    assert [call[0] for call in calls] == [5] * (3 if refine else 2)
+    assert set(calls[0][1]) == {day(10), day(14)} and set(calls[1][1]) == {day(10), day(14)}
+    assert '111.0' in calls[1][2] and '30 JAN' not in calls[1][2]
+    if invalid == 2:
+        assert set(calls[2][1]) == {day(10)}  # недостоверную W2 исключили, W1 продолжает подбор
     report = json.loads((work / 'loop_2014-01-14.json').read_text())
     assert report['iterations'][1]['wells']['W2']['err'] == (None if invalid == 2 else 5.5 if refine else 5)
     if invalid:
