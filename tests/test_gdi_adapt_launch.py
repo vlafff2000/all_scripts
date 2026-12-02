@@ -316,6 +316,16 @@ if __name__ == '__main__':
 
 
 class TestExeCheck(unittest.TestCase):
+    def test_missing_mpi_library_suggests_matching_non_mpi_executable(self):
+        with tempfile.TemporaryDirectory() as d:
+            mpi = os.path.join(d, 'tNavigator-con-mpi-v26.2-build')
+            alternative = os.path.join(d, 'tNavigator-con-v26.2-build')
+            open(alternative, 'w').close()
+            msg = tr.library_error_hint(mpi, 'error while loading shared libraries: libmpi.so.12: cannot open shared object file')
+            self.assertIn('libmpi.so.12', msg)
+            self.assertIn(alternative, msg)
+            self.assertEqual(tr.library_error_hint(mpi, 'other failure'), '')
+
     def test_non_program_file_is_explained_on_windows(self):
         with tempfile.TemporaryDirectory() as d:
             fake = os.path.join(d, 'tNavigator.exe')
