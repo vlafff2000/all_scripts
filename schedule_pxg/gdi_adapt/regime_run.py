@@ -146,7 +146,7 @@ class RegimeStep:
 
 def build_test_schedule(text: str, start: datetime, regimes: Dict[str, Sequence[float]], mults: Optional[list] = None,
                         step_days: int = 1, extra_lines: Sequence[str] = (), prior_text: str = '', work_min: float = 60.0,
-                        rest_min: float = 30.0, nextstep: float = 0.005, work_steps: int = 1,
+                        rest_min: float = 30.0, work_steps: int = 1,
                         day_lines: Sequence[str] = (), day_history: Optional[Sequence[str]] = None) -> Tuple[str, List[RegimeStep], dict]:
     """Расписание тестового прогона. regimes: {скважина: [дебиты режимов, ст. м³/сут]}; mults: [(скважина, приращение WPIMULT, D|None)]
     на дату start; extra_lines - дополнительные ключевые слова на дату start (например COMPDAT для проверки смены интервала).
@@ -190,8 +190,6 @@ def build_test_schedule(text: str, start: datetime, regimes: Dict[str, Sequence[
             # скважины текущего режима: WCONHIST OPEN не во всех версиях снимает прежний SHUT.
             # Без координат WELOPEN меняет статус скважины, а не закрытые перфорации.
             out += ['WELOPEN'] + [f'{w}\tOPEN\t/' for w in wells if k < len(regimes[w])] + ['/']
-            if nextstep:
-                out += ['NEXTSTEP', f'{nextstep:g} /']
             for _ in range(ns):
                 out += ['TSTEP', f'{work_d} /']
             shut = [w for w in wells if k < len(regimes[w])]
