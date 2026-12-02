@@ -139,6 +139,7 @@ class TestSchedule(unittest.TestCase):
         self.assertEqual(text.split('\n').count('TSTEP'), 4)                           # работа и остановка после каждого режима
         self.assertIn('0.0416666667', text)
         self.assertIn('0.0208333333', text)
+        self.assertNotIn('NEXTSTEP', text.splitlines())
         self.assertIn('WELOPEN', text)
         self.assertIn('A\tSHUT', text)
         self.assertNotIn('RPTONLYO', text.splitlines())
@@ -156,6 +157,7 @@ class TestSchedule(unittest.TestCase):
         text, steps, _ = rr.build_test_schedule(SCHED, START, {'A': [300000.0, 400000.0]}, None, work_min=60, rest_min=30, work_steps=3)
         self.assertEqual([(s.k, s.end) for s in steps], [(0, datetime(2014, 1, 14, 1, 0)), (1, datetime(2014, 1, 14, 2, 30))])
         self.assertEqual(text.split('\n').count('TSTEP'), 3 + 1 + 3 + 1)
+        self.assertNotIn('NEXTSTEP', text.splitlines())
         self.assertIn('0.0138888889', text)  # 20 минут
         self.assertEqual(text.count('300000.0'), 1)                                    # WCONHIST режима пишется один раз
 

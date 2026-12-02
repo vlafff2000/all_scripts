@@ -38,6 +38,7 @@ def test_group_schedule_preserves_history_and_retries_only_failed_study(tmp_path
     text = Path(first['include']).read_text()
     assert '111.0' in text and '222.0' in text and '250000.0' in text and 'W2 0.9' in text
     assert 'RPTONLYO' not in text.splitlines()
+    assert 'NEXTSTEP' not in text.splitlines()
     assert 'RPTONLY' not in text.splitlines()
     assert '30 JAN' in text and 'W1\tOPEN\tGRAT\t1*\t1*\t1.0' in text
     assert first['study_steps'][day(14)][1].end == day(14).replace(hour=2, minute=30)
