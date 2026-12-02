@@ -124,6 +124,13 @@ export const markerColors = pref<MarkerColors>('gsp.markercolors', 'single', raw
 export const refWells = pref<string>('gsp.refWells', '56, 83, 220, 182, 237, 264, 437, 520', raw => String(raw ?? ''))
 /** Квадратная координатная сетка на фоне карты (по XY); выключена — остаётся только фон. */
 export const mapGrid = pref<boolean>('gsp.mapgrid', true)
+/** Видимость оформления карты; настройки действуют и при выгрузке SVG/PNG. */
+export interface MapDecor { title: boolean; season: boolean; values: boolean; groups: boolean; coordinates: boolean; scale: boolean; north: boolean }
+const defaultMapDecor: MapDecor = { title: true, season: true, values: true, groups: true, coordinates: true, scale: true, north: true }
+export const mapDecor = pref<MapDecor>('gsp.mapDecor', defaultMapDecor, raw => {
+  const o = raw && typeof raw === 'object' ? raw as Partial<MapDecor> : {}
+  return Object.fromEntries(Object.entries(defaultMapDecor).map(([key, fallback]) => [key, typeof o[key as keyof MapDecor] === 'boolean' ? o[key as keyof MapDecor] : fallback])) as unknown as MapDecor
+})
 export const refSize = pref<number>('gsp.refSize', 2, raw => { const v = Number(raw); return v >= 1 && v <= 8 ? v : 2 })
 
 /** Режим «ГДИ на опорную точку»: приведение к опорной ΔP² (q) или к опорному расходу (dp2), своё опорное значение («» — из данных), сезон исследований. */

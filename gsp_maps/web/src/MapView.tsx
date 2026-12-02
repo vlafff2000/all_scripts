@@ -2,7 +2,7 @@ import Chart from './Chart'
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { customGroups, groupLabel, groupOfWells, usePresets, type CustomGroup } from './customGroups'
 import CustomGroupsPanel from './CustomGroupsPanel'
-import { labelColor, labelFont, labelSize, legendOpen, pickedSeasons, seasonScope, spreadWells, clusterWells, groupColoring, markerColors, allWellsEqual, legendText, legendScale, LEGEND_DEFAULTS, mapGrid, refWells, refSize, usePref, layersBox, type SeasonScope } from './prefs'
+import { labelColor, labelFont, labelSize, legendOpen, pickedSeasons, seasonScope, spreadWells, clusterWells, groupColoring, markerColors, allWellsEqual, legendText, legendScale, LEGEND_DEFAULTS, mapGrid, mapDecor, refWells, refSize, usePref, layersBox, type SeasonScope, type MapDecor } from './prefs'
 import { createPortal } from 'react-dom'
 import { groupColor, reportIssue, type TnavModel, type Observers, type GisCatalog, type GspData, type ParamItem, type SeasonInfo, type GdiCatalog, type GdiValues } from './api'
 import ModelPicker, { type ModelPickerProps } from './ModelPicker'
@@ -695,6 +695,8 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
   const clustersRef = useRef<number[][]>([])
   // координатная сетка (только для настоящих координат XY)
   const gridOn = usePref(mapGrid)
+  const decor = usePref(mapDecor)
+  const setDecor = (key: keyof MapDecor, value: boolean) => mapDecor.set({ ...decor, [key]: value })
   // многоугольники из файла: контур в координатах карты (Y отражён, как у скважин), маркеры по вершинам
   const polyData = usePolygons()
   const polyOver = usePref(polyStyles)
@@ -742,7 +744,9 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
   const tipId = tip ? tip.well : stickyTip && selected !== null ? selected : null
   const tipWell = tipId !== null ? placed.find(q => q.well === tipId) : null
   const tipIdx = tipWell ? placed.indexOf(tipWell) : -1
-  const [t1, t2] = [title.split(' · ').slice(0, 2).join(' · '), paintData?.scopeNote || title.split(' · ')[2] || '']
+  const titleParts = title.split(' · ')
+  const t1 = [decor.title ? titleParts[0] : '', decor.season ? titleParts[1] : ''].filter(Boolean).join(' · ')
+  const t2 = paintData?.scopeNote || titleParts[2] || ''
 
   // опорные скважины по группам (для легенды) и те из списка, которых нет на карте
   const refInfo = useMemo(() => {
@@ -900,8 +904,8 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
         {grid && <g className="map-grid">
           {grid.xs.map(v => <line key={'x' + v} x1={sx(v)} x2={sx(v)} y1={0} y2={size.h} stroke={pal.grid} strokeWidth={1} />)}
           {grid.ys.map(v => <line key={'y' + v} y1={sy(v)} y2={sy(v)} x1={0} x2={size.w} stroke={pal.grid} strokeWidth={1} />)}
-          {grid.xs.filter(v => sx(v) > LW + 30 && sx(v) < size.w - 120).map(v => <text key={'tx' + v} x={sx(v) + 4} y={size.h - 6} fontSize={10} fill={pal.muted} opacity={0.75}>{niceCoord(v)}</text>)}
-          {grid.ys.filter(v => sy(v) > 70 && sy(v) < size.h - 150).map(v => <text key={'ty' + v} x={size.w - 6} y={sy(v) - 4} fontSize={10} fill={pal.muted} opacity={0.75} textAnchor="end">{niceCoord(-v)}</text>)}
+          {decor.coordinates && grid.xs.filter(v => sx(v) > LW + 30 && sx(v) < size.w - 120).map(v => <text key={'tx' + v} x={sx(v) + 4} y={size.h - 6} fontSize={10} fill={pal.muted} opacity={0.75}>{niceCoord(v)}</text>)}
+          {decor.coordinates && grid.ys.filter(v => sy(v) > 70 && sy(v) < size.h - 150).map(v => <text key={'ty' + v} x={size.w - 6} y={sy(v) - 4} fontSize={10} fill={pal.muted} opacity={0.75} textAnchor="end">{niceCoord(-v)}</text>)}
         </g>}
         <g transform={`translate(${view.tx} ${view.ty}) scale(${view.k})`}>
           <g transform={`translate(${fit.ox} ${fit.oy}) scale(${fit.s})`}>
@@ -962,9 +966,9 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
           </g>
         </g>
         {/* заголовок и легенда рисуются в координатах экрана, поэтому попадают и в PNG */}
-        <text x={18} y={32} fontSize={compact ? 15 : 18} fontWeight={700} fill={pal.ink} stroke={pal.bg} strokeWidth={5} paintOrder="stroke" strokeLinejoin="round">{t1}</text>
-        <text x={18} y={compact ? 49 : 51} fontSize={compact ? 12 : 13} fill={pal.muted} stroke={pal.bg} strokeWidth={4} paintOrder="stroke" strokeLinejoin="round">{t2}</text>
-        {isRef ? <g transform={`translate(14 ${size.h - 14 - (40 + 20 * refInfo.groups.length)})`}>
+        {t1 && <text x={18} y={32} fontSize={compact ? 15 : 18} fontWeight={700} fill={pal.ink} stroke={pal.bg} strokeWidth={5} paintOrder="stroke" strokeLinejoin="round">{t1}</text>}
+        {decor.season && <text x={18} y={compact ? 49 : 51} fontSize={compact ? 12 : 13} fill={pal.muted} stroke={pal.bg} strokeWidth={4} paintOrder="stroke" strokeLinejoin="round">{t2}</text>}
+        {decor.values && (isRef ? <g transform={`translate(14 ${size.h - 14 - (40 + 20 * refInfo.groups.length)})`}>
           <rect width={250} height={40 + 20 * refInfo.groups.length} rx={10} fill={pal.surface} fillOpacity={0.96} stroke={pal.line} filter="url(#mapShadow)" />
           <text x={14} y={22} fontSize={12.5} fontWeight={700} fill={pal.ink}>Опорная сетка · {refNums.length - refInfo.missing.length} скв.</text>
           {refInfo.groups.map((r, i) => <g key={r.name} transform={`translate(14 ${40 + 20 * i})`}><circle r={6} fill={groupColor(r.name)} /><text x={14} fontSize={11.5} dominantBaseline="central" fill={pal.ink}>{r.name}: {r.wells.join(', ')}</text></g>)}
@@ -1010,8 +1014,8 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
               })}
             </g>}
           </>}
-        </g>}
-        {!isRef && !compact && (() => {
+        </g>)}
+        {decor.groups && !isRef && !compact && (() => {
           // «Условные обозначения»: заголовок, названия наборов и строк инженер правит сам (Вид карты → Круги); размер — множителем
           const gsp = multiG ? sortLabels(g.groups!, n => n) : []
           const cgs = two ? cgList.filter(c => c.on && (cgCovered.get(c.id) ?? 0) > 0) : []
@@ -1039,16 +1043,16 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
             })}
           </g>
         })()}
-        {unit && <g transform={`translate(${size.w - 64 - bar * K} ${size.h - 24})`}>
+        {decor.scale && unit && <g transform={`translate(${size.w - 64 - bar * K} ${size.h - 24})`}>
           <rect x={-6} y={-20} width={bar * K + 12} height={26} rx={6} fill={pal.surface} fillOpacity={0.85} />
           <path d={`M0,-2V0H${bar * K}V-2`} fill="none" stroke={pal.ink} strokeWidth={1.5} />
           <rect x={0} y={-2} width={(bar * K) / 2} height={2} fill={pal.ink} />
           <text x={(bar * K) / 2} y={-7} fontSize={11} fill={pal.ink} textAnchor="middle">{bar >= 1000 ? fmt1(bar / 1000) + ' км' : bar + ' м'}</text></g>}
-        <g transform={`translate(${size.w - 34} 34)`} className="no-export-keep">
+        {decor.north && <g transform={`translate(${size.w - 34} 34)`} className="no-export-keep">
           <circle r={15} fill={pal.surface} stroke={pal.line} filter="url(#mapShadow)" />
           <path d="M0,-10 L4.5,4 L0,1.5 L-4.5,4Z" fill={pal.gas} /><path d="M0,10 L4.5,4 L0,1.5 L-4.5,4Z" fill={pal.muted} opacity={0.5} />
           <text y={-19} textAnchor="middle" fontSize={10} fontWeight={700} fill={pal.muted} stroke={pal.bg} strokeWidth={3} paintOrder="stroke">С</text>
-        </g>
+        </g>}
       </svg>
       <div className="map-view-ctl no-export">
         <button type="button" className={'view-btn' + (layersOpen ? ' on' : '')} onClick={() => setLayersOpen(v => !v)} aria-expanded={layersOpen} title="Как показывать скважины">
@@ -1107,6 +1111,10 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
           <section><h4>Фон</h4>
             {unit && <label className="check" title="Квадратная сетка с подписями координат; выключена — на карте остаётся только фон"><input type="checkbox" checked={gridOn} onChange={e => mapGrid.set(e.target.checked)} />Координатная сетка</label>}
             <BgPanel placed={placed} align={bgPts} />
+          </section>
+          <section><h4>Подписи и легенды</h4>
+            {([['title', 'Заголовок карты'], ['season', 'Подпись сезона и периода'], ['values', 'Шкала значений и размеров кругов'], ['groups', 'Условные обозначения групп'], ['coordinates', 'Подписи координат'], ['scale', 'Масштаб расстояния'], ['north', 'Указатель севера']] as [keyof MapDecor, string][]).map(([key, label]) =>
+              <label className="check" key={key}><input type="checkbox" checked={decor[key]} onChange={e => setDecor(key, e.target.checked)} />{label}</label>)}
           </section>
           {polyData.polys.length > 0 && <section><h4>Многоугольники</h4>
             <PolyPanel polys={polyData.polys} overrides={polyOver} warnings={polyData.warnings} placed={placed} align={alignPts} />
