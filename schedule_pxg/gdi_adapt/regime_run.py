@@ -224,7 +224,7 @@ def set_summary(data_text: str, summary_text: str) -> str:
 
 
 def summary_block(wells: Sequence[str], well_vectors: Sequence[str] = ('WBHP', 'WBP', 'WBP9', 'WGPR'),
-                  conn_vectors: Sequence[str] = ('CTFAC', 'CEKH', 'CDFAC', 'CDRD', 'CGPR', 'CWPR', 'COPR', 'CPR')) -> str:
+                  conn_vectors: Sequence[str] = ('CTFAC', 'CEKH', 'CDFAC', 'CDRD', 'CGPR', 'CWPR', 'CPR')) -> str:
     """SUMMARY: скважинные векторы списком имён, соединения - по записи на скважину («'W' /»: все соединения скважины).
     Список имён в одной записи tNavigator читает как «скважина i j k» и выдаёт соединения только первой скважины
     (так в диагностике этапа 0 пропали соединения скв. 2-3)."""

@@ -24,7 +24,7 @@ _A = {}  # type: Dict[str, object]
 def bind(g: dict, model_index: int = 0) -> None:
     # В разных версиях калькулятор отдаёт имена графиков в разном регистре.
     names = {name.lower(): name for name in g if isinstance(name, str)}
-    graph_names = {n: n if n in g else names[n] for n in GRAPHS + ('cwpr', 'copr') if n in names}
+    graph_names = {n: n if n in g else names[n] for n in GRAPHS + ('cwpr',) if n in names}
     missing_funcs = [n for n in FUNCS if n not in g]
     missing_graphs = [n for n in GRAPHS if n not in graph_names]
     if missing_funcs:
@@ -171,12 +171,13 @@ def extract_snapshot(wname: str, date) -> WellSnapshot:
         shift_days=shift, t_date=t_dt.strftime('%d.%m.%Y') if t_dt is not None else '')
 
 
-    for name in ('cwpr', 'copr'):
-        if name in _A:
-            try:
-                setattr(snap, name, _perf_pok(well, t, name))
-            except (KeyError, ValueError, TypeError, RuntimeError):
-                pass
+    # Вода полезна для диагностики, но график может присутствовать в пространстве
+    # калькулятора и при этом отсутствовать в результатах конкретной модели.
+    if 'cwpr' in _A:
+        try:
+            snap.cwpr = _perf_pok(well, t, 'cwpr')
+        except Exception:
+            pass
     return snap
 
 
