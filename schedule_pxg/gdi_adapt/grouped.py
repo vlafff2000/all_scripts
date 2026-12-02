@@ -359,11 +359,6 @@ class GroupedBatch(al.AutoBatch):
                             old = item['results'].get(g.wname)
                             if row['err'] is not None and (old is None or err < old['err']):
                                 item['results'][g.wname] = dict(**current, err=err, k=k)
-                            if row['err'] is not None and err <= self.st.thr(g.wname):
-                                if k:
-                                    fixed[key] = current
-                                report['skipped'].pop(g.wname, None)
-                                continue
                             if k and not complete:
                                 reason = 'Подбор остановлен: ' + ' '.join(rate_notes)
                                 report['skipped'][g.wname] = reason
@@ -411,10 +406,14 @@ class GroupedBatch(al.AutoBatch):
                                         'd': max(lo_d, min(hi_d, current.get('d') or 0.0)),
                                         'source': 'нужна оценка инженера'}
                             if not self.manual and al.pair_key(pair) in tried.get(key, ()):
-                                report['skipped'][g.wname] = 'Новая пара WPIMULT и DFAC в заданных границах не найдена.'
-                                if key in measured:
-                                    fixed[key] = measured[key][1]
-                                continue
+                                alternative = al.explore_pair(measured[key][1] if key in measured else current,
+                                                              tried[key], self.cfg.bounds_for(g.wname))
+                                if alternative is None:
+                                    report['skipped'][g.wname] = 'Новая пара WPIMULT и DFAC в заданных границах не найдена.'
+                                    if key in measured:
+                                        fixed[key] = measured[key][1]
+                                    continue
+                                pair = dict(alternative, source='проверка рядом с лучшей парой')
                             next_pairs[key] = pair
                             next_active.setdefault(date, []).append(g)
                         report['iterations'].append(iteration)

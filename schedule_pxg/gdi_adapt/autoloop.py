@@ -2,8 +2,8 @@
 
 Одна итерация - один прогон модели (рестарт с шага перед датой ГДИ) на копии: режимы ГДИ заданы WCONHIST, на дату стоят текущие
 ИТОГОВЫЕ мульты от базовой модели. Итерация 0 - без мультов: из неё снимок скважины (его читает обычная адаптация ГДМ) и стартовая
-ошибка. Итерация 1 - мульты по формуле ГДМ. Дальше WPIMULT и DFAC уточняются по измеренным коэффициентам A и B, с запасным шагом секущей по депрессии. Скважина, уложившаяся в порог, замораживается
-(её мульты остаются в следующих прогонах). Остановка: все в пороге, лимит итераций, нет улучшения, кнопка «Остановить».
+ошибка. Итерация 1 - мульты по формуле ГДМ. Дальше WPIMULT и DFAC уточняются по измеренным кривым.
+Порог служит для оценки результата и не останавливает подбор; сохраняется лучшая проверенная пара.
 Каждая итерация пишется в loop.json (мульты, ошибки, депрессии, файл RSM): откат на любую итерацию и журнал мультов (MultJournal).
 Решение за инженером: порог и мера задаются на скважину, результат цикла - подсказка, любой мульт можно задать вручную.
 """
@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import shutil
 import threading
 import time
 from dataclasses import dataclass, field
@@ -38,14 +37,14 @@ class LoopSettings:
     well_threshold: Dict[str, float] = field(default_factory=dict)   # порог по скважине (инженер задаёт сам)
     max_iter: int = 3                           # лимит прогонов после базового: формула (1) и до двух доводок; больше не помогало (лучшей в 87 % случаев была формула)
     step_limit: float = 4.0                     # мульт за итерацию меняется не более чем в столько раз
-    min_gain_pct: float = 1.0                   # прогресс меньше этого за итерацию (в процентных пунктах ошибки): используется, только если stall_stop
+    min_gain_pct: float = 1.0                   # сохранено для старых настроек; остановка по застою не применяется
     tune_d: bool = True                         # подбирать D-фактор (кривизну ΔP²) по коэффициенту B ГДИ, одновременно с мультом
-    stall_n_formula: int = 2                    # то же, но когда лучшей остаётся старт по формуле (итерация 1): формула обычно уже лучшая, долго искать лучше незачем
+    stall_n_formula: int = 2                    # совместимость со старыми настройками
     first_step: float = 1.5                     # доработка от формулы начинается с шага не более чем в столько раз (дальше, при успехе, вырастает до step_limit)
     bad_jump: float = 3.0                       # пробная пара хуже лучшей в столько раз и более: шаг дополнительно вдвое короче
-    stall_n: int = 3                            # остановка скважины, если N итераций подряд не улучшили лучшую ошибку (0 - не останавливать)
+    stall_n: int = 3                            # совместимость со старыми настройками
     noise_tol_pct: Optional[float] = None       # разброс точек хранится для диагностики; порог задаёт инженер
-    stall_stop: bool = False                    # остановка по «нет улучшения» (по умолчанию выключена: гоняем до порога или до лимита итераций)
+    stall_stop: bool = False                    # совместимость со старыми настройками
     metric: str = 'dp2'                         # 'dp2' (индикаторная кривая ΔP², по умолчанию) | 'regimes' (депрессия по режимам)
     step_days: int = 1
     work_min: float = 60.0                      # общая длительность работы одного режима, мин
@@ -68,37 +67,16 @@ class TnavRunner(Runner):
                  gpu: bool = False):
         self.exe, self.workdir, self.extra, self.timeout, self.on_job, self.gpu = exe, workdir, tuple(extra), timeout, on_job, gpu
         self.gpu_fallback = ''
-        self._checked_zero_gpu = False
-
-    @staticmethod
-    def _mode_samples(case, rsm):
-        steps = case.get('steps') or [step for day in case.get('study_steps', {}).values() for step in day]
-        if not steps:
-            return []
-        try:
-            series = parse_rsm(rsm, ('WGPR', 'WBHP', 'WBP'), {step.well for step in steps})
-            rows = rr.model_regimes(series, steps, case['model_start'])
-            return [point for points in rows.values() for point in points if point['q'] > 0]
-        except (OSError, ValueError, KeyError):
-            # Основной разбор RSM сообщит об отсутствующих или неоднозначных данных.
-            return []
-
-    def _save_run(self, rsm, job, suffix):
-        rsm_stem = os.path.splitext(rsm)[0]
-        shutil.copy2(rsm, f'{rsm_stem}.{suffix}.RSM')
-        if os.path.isfile(job.log_path):
-            shutil.copy2(job.log_path, os.path.join(self.workdir, f'tnav_run.{suffix}.log'))
 
     def run(self, case, restart, label, cancel):
         from . import tnav_run as tr
         base = os.path.splitext(os.path.basename(case['data']))[0]
         flags = tr.probe(self.exe)['flags']
         rsm = os.path.join(self.workdir, base + '.RSM')
-        zero_retry = False
         while True:
             if cancel.is_set():
                 raise Cancelled()
-            use_gpu = self.gpu and not zero_retry and (not flags or '--use-gpu' in flags)
+            use_gpu = self.gpu and (not flags or '--use-gpu' in flags)
             job = tr.Job(tr.command(self.exe, case['data'], restart, self.extra, flags, gpu=use_gpu), self.workdir, label, self.timeout,
                          expect=base + '.RSM')
             job.model_start = case.get('model_start')
@@ -124,27 +102,6 @@ class TnavRunner(Runner):
                 continue
             if job.status != 'done':
                 raise RuntimeError(job.error or 'прогон не удался')
-            if zero_retry:
-                self._save_run(rsm, job, 'cpu-check')
-                rows = self._mode_samples(case, rsm)
-                if any(point['q_model'] > 0 and point['wbhp'] > 0 for point in rows):
-                    self.gpu = False
-                    self.gpu_fallback = ('На том же расписании и рестарте CPU вернул рабочий дебит, а GPU — нули. '
-                                         'Следующие прогоны идут на CPU. Результаты сравнения сохранены (.gpu-zero и .cpu-check).')
-                else:
-                    self.gpu_fallback = ('Тот же прогон на CPU не восстановил рабочий дебит. Причина в GPU не подтверждена. '
-                                         'Сводки и журналы сохранены с суффиксами .gpu-zero и .cpu-check.')
-                return rsm
-            if use_gpu and not self._checked_zero_gpu and restart is not None:
-                rows = self._mode_samples(case, rsm)
-                if rows and all(point['q_model'] == 0 and point['wbhp'] == 0 for point in rows):
-                    self._checked_zero_gpu = zero_retry = True
-                    self._save_run(rsm, job, 'gpu-zero')
-                    if case.get('include'):
-                        shutil.copy2(case['include'], os.path.join(self.workdir, 'sch_compare.gpu-zero.inc'))
-                    self.gpu_fallback = ('На рабочих шагах GPU вернул нулевой дебит и нулевое забойное давление. '
-                                         'Проверяю то же расписание и рестарт на CPU.')
-                    continue
             return rsm
 
 
@@ -305,6 +262,23 @@ def pair_key(pair):
     return format(pair['inc'], '.8g'), None if d is None else format(d, '.8e')
 
 
+def explore_pair(best, tried, bounds):
+    """Новая небольшая проба рядом с лучшим результатом, если формула повторила уже испытанную пару."""
+    (lo, hi), (dlo, dhi) = bounds
+    for step in (0.05, 0.02, 0.01, 0.005, 0.001, 0.0001):
+        for direction in (1, -1):
+            pair = dict(best, inc=float(np.clip(best['inc'] * (1 + direction * step), lo, hi)))
+            if pair_key(pair) not in tried:
+                return pair
+            d = best.get('d')
+            if d is not None and dhi > dlo:
+                change = max(abs(d) * step, (dhi - dlo) * step * 0.01)
+                pair = dict(best, d=float(np.clip(d + direction * change, dlo, dhi)))
+                if pair_key(pair) not in tried:
+                    return pair
+    return None
+
+
 def _start_d(snap) -> Optional[float]:
     """D-фактор скважины в модели: среднее положительное значение по перфорациям снимка."""
     try:
@@ -352,13 +326,6 @@ class AutoLoop:
 
     def stop(self) -> None:
         self.cancel.set()
-
-    def _stalled(self, w: str, bad: dict, best: dict) -> bool:
-        """Скважина исчерпала попытки: N итераций подряд без улучшения лучшей пары (при лучшей формуле достаточно stall_n_formula)."""
-        if not self.st.stall_stop:
-            return False
-        n = self.st.stall_n_formula if (best.get(w) or {}).get('k') == 1 and self.st.stall_n_formula > 0 else self.st.stall_n
-        return n > 0 and bad.get(w, 0) >= n
 
     def _pinned(self, w: str, wr: dict, hist: List[tuple]) -> bool:
         """Скважина в модели не отдаёт режимы ГДИ: депрессия модели от дебита не зависит (прижата к ограничению по забойному давлению),
@@ -491,25 +458,11 @@ class AutoLoop:
                             damp[w] = damp.get(w, 1.0) * 0.5
                             if best[w]['err'] > 0 and wr['err'] >= self.st.bad_jump * best[w]['err']:
                                 damp[w] *= 0.5                                   # заведомо плохая проба: следующий шаг втрое осторожнее
-                    if wr['err'] is not None and wr['err'] <= self.st.thr(w):
-                        done.add(w)
-                    elif k >= 2 and w not in done and self._pinned(w, wr, hist.get(w, [])):
+                    if k >= 2 and w not in done and self._pinned(w, wr, hist.get(w, [])):
                         done.add(w)
                 self._push()
                 if all(w in done for w in mults):
-                    reached = all(w in best and best[w]['err'] <= self.st.thr(w) for w in mults)
-                    reason = 'все скважины в пределах порога' if reached else 'подбор остановлен из-за ограничений модели; см. причины по скважинам'
-                    self._push(status='done', stop_reason=reason, message='готово')
-                    break
-                live = [w for w in mults if w not in done]
-                if live and all(self._stalled(w, bad, best) for w in live):
-                    self._push(status='done', stop_reason='нет улучшения', message=f'остановлено: {self.st.stall_n} итерации подряд без улучшения лучшей пары')
-                    break
-                prev = its[-2]['wells'] if k >= 2 else None
-                if self.st.stall_stop and prev is not None and all(
-                        (it['wells'][w]['err'] is None or prev[w]['err'] is None or prev[w]['err'] - it['wells'][w]['err'] < self.st.min_gain_pct)
-                        for w in mults if w not in done):
-                    self._push(status='done', stop_reason='нет улучшения', message='остановлено: ошибка перестала уменьшаться')
+                    self._push(status='done', stop_reason='подбор остановлен из-за ограничений модели; см. причины по скважинам', message='готово')
                     break
                 if k == self.st.max_iter:
                     self._push(status='done', stop_reason='лимит итераций', message='достигнут лимит итераций')
@@ -518,9 +471,6 @@ class AutoLoop:
                 for w, m in mults.items():
                     if w in done or not hist.get(w) or w not in best:
                         nxt[w] = dict(best[w]['m']) if w in best else m
-                        continue
-                    if self._stalled(w, bad, best):                                  # застой: остаёмся на лучшей паре
-                        nxt[w] = dict(best[w]['m'], source=f'лучшая пара (итерация {k}): улучшений нет')
                         continue
                     mb, wr, g = best[w]['m'], best[w]['wr'], damp.get(w, 1.0)
                     if best[w].get('k') == 1:                                                # старт по формуле: пробуем осторожно
@@ -537,6 +487,8 @@ class AutoLoop:
                         lm_c, _ = next_mult(h, self.st.step_limit, self._bounds(w))
                         candidate['inc'] = math.exp(h[-1][0] + g * (lm_c - h[-1][0]))
                     hist[w] = h
+                    if pair_key(candidate) in tried:
+                        candidate = explore_pair(mb, tried, self.cfg.bounds_for(w)) or candidate
                     if pair_key(candidate) not in tried:
                         fresh = True
                         nxt[w] = dict(candidate, source=f'уточнено по прогону (итерация {k}, шаг ×{g:g})')
@@ -661,11 +613,11 @@ class AutoBatch:
             return
         if old.get('run_id'):
             return
-        # Возобновляем только даты, уже уложившиеся в текущий порог. «done» также означает
-        # исчерпание итераций; такую дату нельзя silently пропускать при новом запуске.
+        # Не пропускаем дату, которую прежняя версия завершила сразу по порогу:
+        # нужен базовый прогон и заданное число итераций с мультами.
         done = {}
         for item in old.get('dates', []):
-            if item.get('status') not in ('done', 'accepted'):
+            if item.get('status') != 'done' or item.get('runs', 0) < self.st.max_iter + 1:
                 continue
             results = item.get('results') or {}
             if not all(w in results and _f(results[w].get('err')) is not None
