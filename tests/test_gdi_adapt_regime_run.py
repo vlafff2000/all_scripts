@@ -213,7 +213,10 @@ class TestSchedule(unittest.TestCase):
         s = rr.replace_include(rr.set_summary(d, rr.summary_block(['1', '2'])), 'sch_trunc.inc', 'sch_t1.inc')
         self.assertIn("'sch_t1.inc'", s)
         self.assertNotIn('ALL', s)
-        self.assertIn("CTFAC\n'1' /\n'2' /\n/", s)                       # соединения - по записи на скважину
+        self.assertIn('WGPR\n/', s)  # все скважины
+        self.assertIn('CTFAC\n1* /\n/', s)  # все скважины и их соединения
+        self.assertNotIn("'1'", s)
+        self.assertNotIn("'2'", s)
         self.assertNotIn('COPR', s.splitlines())
         self.assertIn('CWPR', s.splitlines())
         self.assertIn('SUMMARY\n', s)
