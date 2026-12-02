@@ -538,6 +538,19 @@ class TestStepSelection(unittest.TestCase):
     def tearDown(self):
         tnav_api.bind(mock_tnav.make_tnav({'33': 85.0}))     # не оставлять мок с NaN другим тестам
 
+    def test_missing_optional_phase_graphs_do_not_skip_snapshot(self):
+        class MissingGraph:
+            def __getitem__(self, _key):
+                raise Exception('Параметр (график) не задан для модели')
+
+        graphs = mock_tnav.make_tnav({'33': 85.0})
+        graphs.update(copr=MissingGraph(), cwpr=MissingGraph())
+        tnav_api.bind(graphs)
+        snapshot = tnav_api.extract_snapshot('33', datetime(2025, 1, 1))
+        self.assertTrue((snapshot.cbp > 0).all())
+        self.assertNotIn('copr', tnav_api._A)
+        self.assertIsNone(getattr(snapshot, 'cwpr', None))
+
     def test_graph_binding_accepts_uppercase_names(self):
         graphs = mock_tnav.make_tnav({'33': 85.0})
         for name in tnav_api.PERF_GRAPHS:

@@ -214,6 +214,8 @@ class TestSchedule(unittest.TestCase):
         self.assertIn("'sch_t1.inc'", s)
         self.assertNotIn('ALL', s)
         self.assertIn("CTFAC\n'1' /\n'2' /\n/", s)                       # соединения - по записи на скважину
+        self.assertNotIn('COPR', s.splitlines())
+        self.assertIn('CWPR', s.splitlines())
         self.assertIn('SUMMARY\n', s)
         self.assertNotIn('RPTONLYO', s.splitlines())
         with self.assertRaises(ValueError):
