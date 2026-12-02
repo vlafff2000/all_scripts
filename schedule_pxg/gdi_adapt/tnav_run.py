@@ -139,6 +139,23 @@ def exe_problem(exe: str) -> str:
     return ''
 
 
+def library_error_hint(exe: str, log_text: str) -> str:
+    """Подсказка для ошибки загрузчика до старта симулятора, без смены выбранной программы."""
+    m = re.search(r'error while loading shared libraries:\s*([^:\s]+):', log_text, re.I)
+    if not m:
+        return ''
+    lib = m.group(1)
+    if 'mpi' in os.path.basename(exe).lower() and lib.lower().startswith('libmpi'):
+        alt = re.sub(r'-mpi(?=-|$)', '', os.path.basename(exe), count=1, flags=re.I)
+        candidate = os.path.join(os.path.dirname(exe), alt)
+        choice = (' Если он есть, выберите «%s» в настройке пути tNavigator.' % candidate
+                  if candidate != exe and os.path.isfile(candidate) else
+                  ' Выберите установленный tNavigator-con без «-mpi» в имени.')
+        return ('MPI-версия tNavigator не запускается: недоступна библиотека %s.' % lib + choice +
+                ' Либо настройте совместимую библиотеку MPI для этой версии с системным администратором.')
+    return 'tNavigator не запускается: недоступна разделяемая библиотека %s. Проверьте установку и окружение tNavigator.' % lib
+
+
 def gpu_plan(exe: str, want: bool = True) -> dict:
     """Использовать ли GPU в этом запуске: {'use': bool, 'note': пояснение для журнала и экрана}. GPU включается, если его просят,
     эта версия tNavigator знает --use-gpu и в системе виден драйвер NVIDIA (nvidia-smi); иначе откат на CPU с причиной."""
@@ -276,8 +293,9 @@ class Job:
                 self.status = 'cancelled' if not self.error else 'failed'
             elif self.returncode not in (0, None):
                 why = self.reasons()
+                hint = library_error_hint(self.cmd[0], why + '\n' + self.tail(3))
                 self.status, self.error = 'failed', (f'tNavigator завершился с кодом {self.returncode}: ' + (f'причина по журналу:\n{why}\n---\n' if why else '')
-                                                     + f'{self.tail(3)}\nПолный журнал: {self.log_path}')
+                                                     + (hint + '\n' if hint else '') + f'{self.tail(3)}\nПолный журнал: {self.log_path}')
             elif self.expect and not os.path.exists(os.path.join(self.cwd, self.expect)):
                 self.status, self.error = 'failed', f'после запуска нет файла {self.expect}: {self.tail(3)}'
             else:
