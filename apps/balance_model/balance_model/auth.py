@@ -52,6 +52,21 @@ def _prompt_password() -> str:
             return password
 
 
+def load_existing(path: Path):
+    """Прочитать уже установленный пароль без запроса в терминале."""
+    if not path.is_file():
+        return None
+    with closing(sqlite3.connect(path)) as db:
+        exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='credential'").fetchone()
+        row = db.execute('SELECT revision, salt, digest FROM credential WHERE id=1').fetchone() if exists else None
+    if not row:
+        return None
+    revision, salt, digest = row
+    if revision > PASSWORD_REVISION:
+        raise ValueError('Пароль настроен более новой версией программы. Обновите программу.')
+    return Credential(salt, digest) if revision == PASSWORD_REVISION else None
+
+
 def load_or_enroll(path: Path, prompt=_prompt_password) -> Credential:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:

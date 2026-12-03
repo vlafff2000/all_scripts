@@ -12,6 +12,7 @@
   <h1>Балансовая модель</h1>
   <form id="login">
     <label>Пароль<input id="password" type="password" autocomplete="current-password" required></label>
+    <label id="confirm-label" hidden>Повторите пароль<input id="confirm" type="password" autocomplete="new-password"></label>
     <button>Войти</button>
     <p id="message" role="alert"></p>
   </form>
@@ -19,16 +20,23 @@
 <script>
   const form = document.getElementById('login');
   const message = document.getElementById('message');
+  let setup = false;
+  fetch('/setup-status').then(r => r.json()).then(data => {
+    setup = data.required;
+    if (setup) { document.getElementById('confirm-label').hidden = false; form.querySelector('button').textContent = 'Задать пароль'; message.textContent = 'Первый запуск: задайте пароль длиной не менее 12 символов.'; }
+  });
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const button = form.querySelector('button');
     button.disabled = true;
     try {
-      const response = await fetch('/login', {
+      const password = document.getElementById('password').value;
+      const response = await fetch(setup ? '/setup' : '/login', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({password: document.getElementById('password').value})
+        body: JSON.stringify({password, confirm: document.getElementById('confirm').value})
       });
-      if (response.ok) location.replace('/');
+      if (response.ok && setup) { setup = false; document.getElementById('confirm-label').hidden = true; form.querySelector('button').textContent = 'Войти'; message.textContent = 'Пароль установлен. Войдите.'; }
+      else if (response.ok) location.replace('/');
       else message.textContent = (await response.json()).error;
     } catch {
       message.textContent = 'Не удалось связаться с приложением.';
