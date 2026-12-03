@@ -14,7 +14,7 @@
   canvas { width: 100%; height: auto; }
 </style>
 <main>
-  <header><h1>Балансовая модель</h1><button id="logout">Выйти</button></header>
+  <header><h1>Балансовая модель</h1></header>
   <p><label>Исходная книга модели (.xlsm, .xlsx): <input id="workbook" type="file" accept=".xlsm,.xlsx"></label></p>
   <details open>
     <summary>Исходное состояние, суточные расходы и измерения</summary>
@@ -64,10 +64,7 @@
     const file = el('upload').files[0];
     if (file) el('input').value = (await file.text()).replace(/^\uFEFF/, '');
   };
-  el('logout').onclick = async () => {
-    await fetch('/logout', {method: 'POST'});
-    location.replace('/');
-  };
+
   el('run').onclick = async () => {
     el('run').disabled = true;
     el('status').textContent = 'Расчёт…';

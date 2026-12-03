@@ -1,13 +1,9 @@
 """Versioned JSON contract shared by the CLI and the local HTTP service."""
-import base64
-import binascii
 from dataclasses import asdict
 from datetime import date
 from importlib.resources import files
 from io import BytesIO
 from math import fsum, sqrt
-import secrets
-from time import monotonic
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -18,7 +14,6 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from . import Calibration, DailyInput, InitialState, calculate
-from .auth import Credential, load_or_enroll
 from .workbook import read_case
 
 
@@ -91,38 +86,12 @@ def run_case(c: Calibration, initial: InitialState, daily: list[DailyInput]) -> 
             'rows': [dict(asdict(row), date=row.date.isoformat()) for row in rows]}
 
 
-SESSION_COOKIE = 'pxg_balance_session'
-SESSION_SECONDS = 8 * 60 * 60
 
 
-def _basic_password(request: Request) -> str | None:
-    scheme, _, encoded = request.headers.get('authorization', '').partition(' ')
-    if scheme.lower() != 'basic' or len(encoded) > 8192:
-        return None
-    try:
-        user, sep, password = base64.b64decode(encoded, validate=True).decode('utf-8').partition(':')
-    except (binascii.Error, UnicodeError):
-        return None
-    return password if sep and user == 'owner' else None
-
-
-def create_app(calibration: Calibration | None, credential: Credential | None, default_case: dict | None, *, enroll_path=None) -> Starlette:
-    sessions: dict[str, float] = {}
-    state = {'credential': credential, 'calibration': calibration, 'case': default_case, 'result': None}
-
-    def signed_in(request: Request) -> bool:
-        token = request.cookies.get(SESSION_COOKIE)
-        return bool(token and sessions.get(token, 0) > monotonic())
-
-    def denied() -> JSONResponse:
-        return JSONResponse({'error': 'Требуется пароль'}, status_code=401,
-                            headers={'WWW-Authenticate': 'Basic realm="PXG Balance", charset="UTF-8"'})
+def create_app(calibration: Calibration | None, credential=None, default_case: dict | None = None, *, enroll_path=None) -> Starlette:
+    state = {'calibration': calibration, 'case': default_case, 'result': None}
 
     async def evaluate(request: Request) -> JSONResponse:
-        if not signed_in(request):
-            password = _basic_password(request)
-            if password is None or state['credential'] is None or not await run_in_threadpool(state['credential'].verify, password):
-                return denied()
         if state['calibration'] is None:
             return JSONResponse({'error': 'Сначала загрузите исходную книгу модели.'}, status_code=409)
         if request.headers.get('content-type', '').partition(';')[0].strip().lower() != 'application/json':
@@ -137,60 +106,12 @@ def create_app(calibration: Calibration | None, credential: Credential | None, d
             return JSONResponse({'error': str(exc)}, status_code=422)
 
     async def index(request: Request) -> HTMLResponse:
-        filename = 'dashboard.html' if signed_in(request) else 'login.html'
-        return HTMLResponse(files(__package__).joinpath(filename).read_text(encoding='utf-8'))
-
-    async def login(request: Request) -> Response:
-        try:
-            payload = await request.json()
-            password = payload.get('password') if isinstance(payload, dict) else None
-        except ValueError:
-            password = None
-        if not isinstance(password, str) or state['credential'] is None or not await run_in_threadpool(state['credential'].verify, password):
-            return JSONResponse({'error': 'Неверный пароль'}, status_code=401)
-        now = monotonic()
-        for expired in [token for token, deadline in sessions.items() if deadline <= now]:
-            del sessions[expired]
-        previous = request.cookies.get(SESSION_COOKIE)
-        if previous:
-            sessions.pop(previous, None)
-        token = secrets.token_urlsafe(32)
-        sessions[token] = now + SESSION_SECONDS
-        response = Response(status_code=204)
-        response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_SECONDS, httponly=True, samesite='strict')
-        return response
-
-    async def logout(request: Request) -> Response:
-        sessions.pop(request.cookies.get(SESSION_COOKIE, ''), None)
-        response = Response(status_code=204)
-        response.delete_cookie(SESSION_COOKIE, httponly=True, samesite='strict')
-        return response
+        return HTMLResponse(files(__package__).joinpath('dashboard.html').read_text(encoding='utf-8'))
 
     async def inputs(request: Request) -> JSONResponse:
-        return JSONResponse(state['case']) if signed_in(request) else denied()
-
-    async def setup_status(request: Request) -> JSONResponse:
-        return JSONResponse({'required': state['credential'] is None and enroll_path is not None})
-
-    async def setup(request: Request) -> Response:
-        if enroll_path is None or state['credential'] is not None:
-            return JSONResponse({'error': 'Пароль уже установлен.'}, status_code=403)
-        try:
-            payload = await request.json()
-            password = payload.get('password') if isinstance(payload, dict) else None
-            if not isinstance(password, str) or not 12 <= len(password) <= 1024 or password != payload.get('confirm'):
-                return JSONResponse({'error': 'Введите одинаковые пароли длиной не менее 12 символов.'}, status_code=400)
-            created = await run_in_threadpool(load_or_enroll, enroll_path, lambda: password)
-            if not await run_in_threadpool(created.verify, password):
-                return JSONResponse({'error': 'Пароль уже установлен; войдите с ним.'}, status_code=403)
-            state['credential'] = created
-            return Response(status_code=204)
-        except (ValueError, OSError) as exc:
-            return JSONResponse({'error': str(exc)}, status_code=400)
+        return JSONResponse(state['case'])
 
     async def workbook(request: Request) -> Response:
-        if not signed_in(request):
-            return denied()
         try:
             body = await request.body()
             if len(body) > 25 * 1024 * 1024:
@@ -205,9 +126,6 @@ def create_app(calibration: Calibration | None, credential: Credential | None, d
             return JSONResponse({'error': 'Не удалось прочитать книгу: ' + str(exc)}, status_code=422)
 
     async def current(request: Request) -> Response:
-        password = _basic_password(request)
-        if not signed_in(request) and (password is None or state['credential'] is None or not await run_in_threadpool(state['credential'].verify, password)):
-            return denied()
         if state['calibration'] is None or state['case'] is None:
             return JSONResponse({'error': 'В балансовой модели не загружена книга.'}, status_code=409)
         if state['result'] is None:
@@ -233,10 +151,6 @@ def create_app(calibration: Calibration | None, credential: Credential | None, d
 
     app = Starlette(routes=[
         Route('/', index),
-        Route('/login', login, methods=['POST']),
-        Route('/setup-status', setup_status),
-        Route('/setup', setup, methods=['POST']),
-        Route('/logout', logout, methods=['POST']),
         Route('/inputs', inputs),
         Route('/workbook', workbook, methods=['POST']),
         Route('/api/v1/balance/current', current),
