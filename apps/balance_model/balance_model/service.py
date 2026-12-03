@@ -4,6 +4,7 @@ import binascii
 from dataclasses import asdict
 from datetime import date
 from importlib.resources import files
+from io import BytesIO
 from math import fsum, sqrt
 import secrets
 from time import monotonic
@@ -17,7 +18,8 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from . import Calibration, DailyInput, InitialState, calculate
-from .auth import Credential
+from .auth import Credential, load_or_enroll
+from .workbook import read_case
 
 
 def _number(value, name: str, *, optional: bool = False) -> float | None:
@@ -104,8 +106,9 @@ def _basic_password(request: Request) -> str | None:
     return password if sep and user == 'owner' else None
 
 
-def create_app(calibration: Calibration, credential: Credential, default_case: dict) -> Starlette:
+def create_app(calibration: Calibration | None, credential: Credential | None, default_case: dict | None, *, enroll_path=None) -> Starlette:
     sessions: dict[str, float] = {}
+    state = {'credential': credential, 'calibration': calibration, 'case': default_case, 'result': None}
 
     def signed_in(request: Request) -> bool:
         token = request.cookies.get(SESSION_COOKIE)
@@ -118,14 +121,18 @@ def create_app(calibration: Calibration, credential: Credential, default_case: d
     async def evaluate(request: Request) -> JSONResponse:
         if not signed_in(request):
             password = _basic_password(request)
-            if password is None or not await run_in_threadpool(credential.verify, password):
+            if password is None or state['credential'] is None or not await run_in_threadpool(state['credential'].verify, password):
                 return denied()
+        if state['calibration'] is None:
+            return JSONResponse({'error': 'Сначала загрузите исходную книгу модели.'}, status_code=409)
         if request.headers.get('content-type', '').partition(';')[0].strip().lower() != 'application/json':
             return JSONResponse({'error': 'Ожидается application/json'}, status_code=415)
         try:
             payload = await request.json()
             initial, daily = parse_case(payload)
-            return JSONResponse(await run_in_threadpool(run_case, calibration, initial, daily))
+            result = await run_in_threadpool(run_case, state['calibration'], initial, daily)
+            state['result'] = result
+            return JSONResponse(result)
         except (ValueError, OverflowError) as exc:
             return JSONResponse({'error': str(exc)}, status_code=422)
 
@@ -139,7 +146,7 @@ def create_app(calibration: Calibration, credential: Credential, default_case: d
             password = payload.get('password') if isinstance(payload, dict) else None
         except ValueError:
             password = None
-        if not isinstance(password, str) or not await run_in_threadpool(credential.verify, password):
+        if not isinstance(password, str) or state['credential'] is None or not await run_in_threadpool(state['credential'].verify, password):
             return JSONResponse({'error': 'Неверный пароль'}, status_code=401)
         now = monotonic()
         for expired in [token for token, deadline in sessions.items() if deadline <= now]:
@@ -160,7 +167,56 @@ def create_app(calibration: Calibration, credential: Credential, default_case: d
         return response
 
     async def inputs(request: Request) -> JSONResponse:
-        return JSONResponse(default_case) if signed_in(request) else denied()
+        return JSONResponse(state['case']) if signed_in(request) else denied()
+
+    async def setup_status(request: Request) -> JSONResponse:
+        return JSONResponse({'required': state['credential'] is None and enroll_path is not None})
+
+    async def setup(request: Request) -> Response:
+        if enroll_path is None or state['credential'] is not None:
+            return JSONResponse({'error': 'Пароль уже установлен.'}, status_code=403)
+        try:
+            payload = await request.json()
+            password = payload.get('password') if isinstance(payload, dict) else None
+            if not isinstance(password, str) or not 12 <= len(password) <= 1024 or password != payload.get('confirm'):
+                return JSONResponse({'error': 'Введите одинаковые пароли длиной не менее 12 символов.'}, status_code=400)
+            created = await run_in_threadpool(load_or_enroll, enroll_path, lambda: password)
+            if not await run_in_threadpool(created.verify, password):
+                return JSONResponse({'error': 'Пароль уже установлен; войдите с ним.'}, status_code=403)
+            state['credential'] = created
+            return Response(status_code=204)
+        except (ValueError, OSError) as exc:
+            return JSONResponse({'error': str(exc)}, status_code=400)
+
+    async def workbook(request: Request) -> Response:
+        if not signed_in(request):
+            return denied()
+        try:
+            body = await request.body()
+            if len(body) > 25 * 1024 * 1024:
+                raise ValueError('Книга больше 25 МБ.')
+            cal, initial, daily, _ = await run_in_threadpool(read_case, BytesIO(body))
+            case = {'initial': asdict(initial), 'daily': [asdict(row) for row in daily]}
+            for row in [case['initial'], *case['daily']]:
+                row['date'] = row['date'].isoformat()
+            state.update(calibration=cal, case=case, result=None)
+            return JSONResponse(case)
+        except Exception as exc:
+            return JSONResponse({'error': 'Не удалось прочитать книгу: ' + str(exc)}, status_code=422)
+
+    async def current(request: Request) -> Response:
+        password = _basic_password(request)
+        if not signed_in(request) and (password is None or state['credential'] is None or not await run_in_threadpool(state['credential'].verify, password)):
+            return denied()
+        if state['calibration'] is None or state['case'] is None:
+            return JSONResponse({'error': 'В балансовой модели не загружена книга.'}, status_code=409)
+        if state['result'] is None:
+            try:
+                initial, daily = parse_case(state['case'])
+                state['result'] = await run_in_threadpool(run_case, state['calibration'], initial, daily)
+            except (ValueError, OverflowError) as exc:
+                return JSONResponse({'error': str(exc)}, status_code=422)
+        return JSONResponse(state['result'])
 
     async def local_only(request: Request, call_next):
         origin = request.headers.get('origin')
@@ -178,8 +234,12 @@ def create_app(calibration: Calibration, credential: Credential, default_case: d
     app = Starlette(routes=[
         Route('/', index),
         Route('/login', login, methods=['POST']),
+        Route('/setup-status', setup_status),
+        Route('/setup', setup, methods=['POST']),
         Route('/logout', logout, methods=['POST']),
         Route('/inputs', inputs),
+        Route('/workbook', workbook, methods=['POST']),
+        Route('/api/v1/balance/current', current),
         Route('/api/v1/balance/calculate', evaluate, methods=['POST']),
     ])
     app.add_middleware(BaseHTTPMiddleware, dispatch=local_only)

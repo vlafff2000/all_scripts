@@ -15,6 +15,7 @@
 </style>
 <main>
   <header><h1>Балансовая модель</h1><button id="logout">Выйти</button></header>
+  <p><label>Исходная книга модели (.xlsm, .xlsx): <input id="workbook" type="file" accept=".xlsm,.xlsx"></label></p>
   <details open>
     <summary>Исходное состояние, суточные расходы и измерения</summary>
     <p>Расход в млн м³/сут. Положительные значения — закачка, отрицательные — отбор. Давление в кгс/см².</p>
@@ -52,6 +53,13 @@
   }
   get('/inputs').then(data => el('input').value = JSON.stringify(data, null, 2))
     .catch(error => el('status').textContent = error.message);
+  el('workbook').onchange = async () => {
+    const file = el('workbook').files[0]; if (!file) return;
+    el('status').textContent = 'Чтение книги…';
+    try { const data = await get('/workbook', {method: 'POST', headers: {'Content-Type': 'application/octet-stream'}, body: file});
+      el('input').value = JSON.stringify(data, null, 2); el('status').textContent = 'Книга загружена. Нажмите «Рассчитать».'; }
+    catch (error) { el('status').textContent = error.message; }
+  };
   el('upload').onchange = async () => {
     const file = el('upload').files[0];
     if (file) el('input').value = (await file.text()).replace(/^\uFEFF/, '');

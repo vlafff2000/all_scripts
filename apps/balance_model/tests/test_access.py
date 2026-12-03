@@ -50,3 +50,33 @@ def test_api_and_ui_require_password_and_logout_revokes_session():
         token = client.cookies.get('pxg_balance_session')
         assert client.post('/logout').status_code == 204
         assert client.post(URL, json=CASE, headers={'Cookie': f'pxg_balance_session={token}'}).status_code == 401
+
+
+def test_hub_enrollment_workbook_upload_and_authenticated_current_result(tmp_path):
+    from dataclasses import astuple
+    from datetime import date
+    from io import BytesIO
+    from openpyxl import Workbook
+
+    path = tmp_path / 'credentials.sqlite3'
+    wb = Workbook(); model = wb.active; model.title = 'Модель'; z = wb.create_sheet('Z')
+    for i, value in enumerate(astuple(CALIBRATION)[:15], 2):
+        model[f'A{i}'] = value
+    for i, value in enumerate(astuple(CALIBRATION)[15:], 1):
+        z[f'B{i}'] = value
+    model['D18'] = 70; model['A19'] = date(2025, 1, 2); model['B19'] = 1; model['C19'] = 25
+    data = BytesIO(); wb.save(data)
+    with TestClient(create_app(None, None, None, enroll_path=path), base_url='http://127.0.0.1') as client:
+        assert client.get('/setup-status').json()['required']
+        assert client.post('/setup', json={'password': 'short', 'confirm': 'short'}).status_code == 400
+        assert client.post('/setup', json={'password': PASSWORD, 'confirm': PASSWORD}, headers={'Origin': 'http://evil.test'}).status_code == 403
+        assert client.post('/setup', json={'password': PASSWORD, 'confirm': PASSWORD}).status_code == 204
+        assert client.post('/setup', json={'password': NEW_PASSWORD, 'confirm': NEW_PASSWORD}).status_code == 403
+        assert client.post('/workbook', content=data.getvalue()).status_code == 401
+        assert client.post('/login', json={'password': PASSWORD}).status_code == 204
+        assert client.post('/workbook', content=data.getvalue()).status_code == 200
+        assert client.get('/api/v1/balance/current').json()['rows'][1]['gas_rate'] == 25
+        assert client.post('/logout').status_code == 204
+        assert client.get('/api/v1/balance/current', auth=('owner', 'wrong')).status_code == 401
+        assert client.get('/api/v1/balance/current', auth=('owner', PASSWORD)).status_code == 200
+        assert auth.load_existing(path).verify(PASSWORD)
