@@ -227,6 +227,7 @@ function GisControls({ gwcShares, catalog, pack, metric, season, against, pins, 
       {catalog.seasons.filter(s => s.key !== season).map(s => <option key={s.key} value={s.key}>Изменение к: {s.key}</option>)}</select>
       : <span className="muted">{modelInfo || 'Берётся последнее сравнение из «Планшета ГВК» в ГДМ.'} Исключённые там пары не показываются.</span>}
     <label className="check"><input type="checkbox" checked={iso.on} onChange={e => onChange({ iso: e.target.checked })} /> Изолинии по скважинам</label>
+    {iso.on && aw.on && source === 'fact' && metric === 'gvk_abs_m' && !against && <span className="muted">Факт — сплошные линии, модель — оранжевые пунктирные.</span>}
     {iso.on && <div className="gis-pin">
       <select value={iso.step} onChange={e => onChange({ isoStep: e.target.value })} aria-label="Шаг изолиний">
         <option value="">Шаг: подобрать</option>{['0.1', '0.5', '1', '2', '5', '10', '20'].map(s => <option key={s} value={s}>Шаг {s}</option>)}</select>
@@ -520,7 +521,7 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
   const iso = useMemo((): IsoResult | null => {
     if (options.paint !== 'gis' || !gis?.iso.on) return null
     const note = (text: string): IsoResult => ({ lines: [], conf: [], step: 0, note: text })
-    if (gis.allWells.on) {
+    if (gis.allWells.on && !(gis.source === 'fact' && gis.metric === 'gvk_abs_m' && !gis.against)) {
       if (gis.allWells.multi) return note('Изолинии строятся по вариантам критерия (ниже подписаны цветом).')
       if (spread) return note('На схеме с разнесёнными скважинами изолинии не строятся: выключите «Разнести скважины».')
       if (awOk.length < 3) return note(`Изолиний нет: у модели после исключений ${awOk.length} скважин с газом (нужно не меньше трёх).`)
@@ -543,16 +544,25 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
     } catch (e) {
       return note('Изолинии не построены из-за ошибки: ' + String((e as Error)?.message || e))
     }
-  }, [options.paint, gis?.iso.on, gis?.iso.step, gis?.iso.reach, gis?.paint, gis?.allWells.on, awOk, gisPts, spacing, spread])
+  }, [options.paint, gis?.iso.on, gis?.iso.step, gis?.iso.reach, gis?.paint, gis?.allWells.on, gis?.allWells.multi, gis?.source, gis?.metric, gis?.against, awOk, gisPts, spacing, spread])
+  // Факт и модель — независимые поверхности; включение модели не скрывает факт.
+  const modelIso = useMemo((): IsoResult | null => {
+    if (options.paint !== 'gis' || !gis?.iso.on || !gis.allWells.on || gis.allWells.multi || spread || awOk.length < 3) return null
+    if (!(gis.source === 'fact' && gis.metric === 'gvk_abs_m' && !gis.against)) return null
+    const vs = awOk.map(p => p.v)
+    const step = Number(gis.iso.step) || niceLevelStep((Math.max(...vs) - Math.min(...vs)) || 1)
+    try { return isolines(awOk, spacing, step, Number(gis.iso.reach) || 1.5) }
+    catch (e) { return { lines: [], conf: [], step, note: 'Изолинии модели не построены: ' + String((e as Error)?.message || e) } }
+  }, [options.paint, gis?.iso.on, gis?.iso.step, gis?.iso.reach, gis?.allWells.on, gis?.allWells.multi, gis?.source, gis?.metric, gis?.against, gisPts, awOk, spacing, spread])
   // изолинии кровли из модели: тонкие линии под скважинами, шаг подбирается или задаётся; любой исход объясняется на экране
   const roofOv = usePaletteOverride('roof')
-  const roofRes = useMemo((): { lines: ReturnType<typeof contourLines> | null; fill: { d: string; c: string }[]; step: number; warn: string } => {
+  const roofRes = useMemo((): { lines: ReturnType<typeof contourLines> | null; image: string; extent: [number, number, number, number] | null; step: number; warn: string } => {
     const r0 = gis?.roof.grid
-    if (options.paint !== 'gis' || !gis?.roof.on || !r0) return { lines: null, fill: [], step: 0, warn: '' }
+    if (options.paint !== 'gis' || !gis?.roof.on || !r0) return { lines: null, image: '', extent: null, step: 0, warn: '' }
     const r = fillRoofGaps(r0)
     try {
       const v = Array.from(r.z).filter(Number.isFinite)
-      if (!v.length) return { lines: null, fill: [], step: 0, warn: 'Кровля: в выбранном слое нет ячеек — укажите другой слой.' }
+      if (!v.length) return { lines: null, image: '', extent: null, step: 0, warn: 'Кровля: в выбранном слое нет ячеек — укажите другой слой.' }
       const lo = Math.min(...v), hi = Math.max(...v)
       const rx1 = r.x0 + (r.nx - 1) * r.dx, ry1 = r.y0 + (r.ny - 1) * r.dy
       const wx = placed.map(p => p.x), wy = placed.map(p => p.y)
@@ -563,18 +573,22 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
       const step = Number(gis.roof.step) || niceLevelStep((hi - lo) || 1)
       const lines = contourLines(r.z, r.nx, r.ny, r.x0, r.y0, r.dx, r.dy, step, lo, hi)
       if (!warn && !lines.length) warn = `Кровля построена, но изолиний нет: отметки ${fmt1(lo)}…${fmt1(hi)} м почти не меняются при шаге ${step} м — уменьшите шаг или выберите другой слой.`
-      // заливка по глубине: чем глубже кровля, тем синее; 24 ступени цвета, ячейки одной ступени — один путь
-      const bands: string[] = new Array(24).fill('')
-      for (let j = 0; j < r.ny; j++) for (let i = 0; i < r.nx; i++) {
+      // Один встроенный растр вместо тысяч SVG-прямоугольников; линии остаются векторными при экспорте.
+      const canvas = document.createElement('canvas')
+      canvas.width = r.nx; canvas.height = r.ny
+      const ctx = canvas.getContext('2d')
+      if (ctx) for (let j = 0; j < r.ny; j++) for (let i = 0; i < r.nx; i++) {
         const z = r.z[j * r.nx + i]
         if (!Number.isFinite(z)) continue
-        const b = Math.min(23, Math.floor(((z - lo) / ((hi - lo) || 1)) * 24))
-        bands[b] += `M${(r.x0 + (i - 0.5) * r.dx).toFixed(1)} ${(r.y0 + (j - 0.5) * r.dy).toFixed(1)}h${r.dx.toFixed(1)}v${r.dy.toFixed(1)}h${(-r.dx).toFixed(1)}z`
+        const t = Math.max(0, Math.min(1, (z - lo) / ((hi - lo) || 1)))
+        ctx.fillStyle = roofOv ? paletteAt(roofOv, t) : rampColor(ROOF_STOPS, t)
+        ctx.fillRect(i, j, 1, 1)
       }
-      const fill = bands.map((d, b) => ({ d, c: roofOv ? paletteAt(roofOv, (b + 0.5) / 24) : rampColor(ROOF_STOPS, (b + 0.5) / 24) })).filter(x => x.d)
-      return { lines, fill, step, warn }
+      const image = ctx ? canvas.toDataURL('image/png') : ''
+      const extent: [number, number, number, number] = [r.x0 - r.dx / 2, r.y0 - r.dy / 2, r.nx * r.dx, r.ny * r.dy]
+      return { lines, image, extent, step, warn }
     } catch (e) {
-      return { lines: null, fill: [], step: 0, warn: 'Кровля не нарисована из-за ошибки: ' + String((e as Error)?.message || e) }
+      return { lines: null, image: '', extent: null, step: 0, warn: 'Кровля не нарисована из-за ошибки: ' + String((e as Error)?.message || e) }
     }
   }, [options.paint, gis?.roof.on, gis?.roof.step, gis?.roof.grid, placed, g.layout.mode, roofOv])
   const roofLines = roofRes.lines
@@ -597,7 +611,7 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
       const res = gwcUnified(all.filter(p => !gis.gwc.excl.has(p.w)), r, spacing, gis.gwc.par)
       return { ...res, note: res.note || `${res.surface}. Линий: ${res.closed} замкнутых${res.open ? `, ${res.open} незамкнутых (упираются в край кровли)` : ''}.`, shares: res.shares, excluded: all.filter(p => gis.gwc.excl.has(p.w)).map(p => p.w) }
     }
-    const pts = gisPts.pts
+    const pts = gis.allWells.on ? awOk : gisPts.pts
     const res = gwcContour(pts, r, spacing, Number(gis.iso.reach) || 1.5, gis.gwc.mode)
     return { ...res, note: res.note || res.surface + '.', shares: [] as GwcUnified['shares'], excluded: [] as string[] }
   }, [options.paint, gis?.gwc.on, gis?.gwc.mode, gis?.gwc.par, gis?.gwc.excl, gis?.allWells.on, gis?.allWells.multi, awOk, gis?.roof.on, gis?.roof.grid, gis?.source, gis?.metric, gis?.against, gis?.paint, gis?.iso.reach, gisPts, spacing, spread])
@@ -921,7 +935,7 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
               </g> })}
             </g>}
             {roofLines && <g aria-label="Кровля пласта">
-              {roofRes.fill.map((f, k) => <path key={'f' + k} d={f.d} fill={f.c} opacity={0.55} stroke={f.c} strokeWidth={0.6} vectorEffect="non-scaling-stroke" />)}
+              {roofRes.image && roofRes.extent && <image href={roofRes.image} x={roofRes.extent[0]} y={roofRes.extent[1]} width={roofRes.extent[2]} height={roofRes.extent[3]} opacity={0.55} preserveAspectRatio="none" pointerEvents="none" />}
               {roofLines.map(l => { const idx = Math.round(l.level / (roofRes.step || 1)) % 5 === 0; return <g key={l.level}><path d={l.d} fill="none" stroke={pal.ink} strokeWidth={idx ? 1.7 : 1} opacity={idx ? 0.85 : 0.55} vectorEffect="non-scaling-stroke" />
                 <text x={l.at[0]} y={l.at[1]} fontSize={(idx ? 12 : 11) / K} fontWeight={idx ? 700 : 500} textAnchor="middle" fill={pal.ink} stroke={pal.bg} strokeWidth={3 / K} paintOrder="stroke">{fmt1(l.level)}</text></g> })}
             </g>}
@@ -935,6 +949,10 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
               {iso.conf.map((c, i) => <path key={'c' + i} d={c.d} fill={pal.accent} opacity={c.a} stroke="none" />)}
               {iso.lines.map(l => <g key={l.level}><path d={l.d} fill="none" stroke={pal.ink} strokeWidth={1.4} vectorEffect="non-scaling-stroke" strokeLinecap="round" />
                 <text x={l.at[0]} y={l.at[1]} fontSize={11 / K} textAnchor="middle" fill={pal.ink} stroke={pal.bg} strokeWidth={3 / K} paintOrder="stroke">{fmt1(l.level)}</text></g>)}
+            </g>}
+            {modelIso && <g aria-label="Изолинии ГВК модели">
+              {modelIso.lines.map(l => <g key={l.level}><path d={l.d} fill="none" stroke="#d9480f" strokeWidth={1.6} strokeDasharray="7 4" vectorEffect="non-scaling-stroke" />
+                <text x={l.at[0]} y={l.at[1]} fontSize={11 / K} textAnchor="middle" fill="#d9480f" stroke={pal.bg} strokeWidth={3 / K} paintOrder="stroke">{fmt1(l.level)}</text></g>)}
             </g>}
             {gis?.allWells.on && awAll.length > 0 && <g aria-label="Скважины модели с ГВК">
               {awAll.map(p => {
@@ -1184,7 +1202,7 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
         {isRef && refInfo.missing.length > 0 && <span className="map-chip warn" title="Этих скважин из списка нет на карте выбранных групп">Не на карте: {refInfo.missing.join(', ')}{multiG ? '' : ' (выберите «Весь объект»)'}</span>}
         {far.length > 0 && <span className="map-chip" title={'Далёкие скважины: ' + far.join(', ')}>{frameAll ? 'Показаны все скважины' : `За кадром: ${far.length} скв.`}<button type="button" onClick={() => setFrameAll(v => !v)}>{frameAll ? 'Основная группа' : 'Показать'}</button></span>}
         {spread && placed.length > 1 && <span className="map-chip" title="Скважины разнесены для читаемости: взаимное расположение сохранено, расстояния условные">Схема, расстояния условные</span>}
-        {options.paint === 'gis' && gis && [gis.error, isoWarn && gis.iso.on ? isoWarn : '', gis.roof.on && !roofLines?.length ? [gis.roof.grid ? '' : gis.roof.note, roofWarn].filter(Boolean).join(' ') : ''].filter(Boolean).map((t, k) =>
+        {options.paint === 'gis' && gis && [gis.error, isoWarn && gis.iso.on ? isoWarn : '', modelIso && !modelIso.lines.length ? modelIso.note : '', gis.roof.on && !roofLines?.length ? [gis.roof.grid ? '' : gis.roof.note, roofWarn].filter(Boolean).join(' ') : ''].filter(Boolean).map((t, k) =>
           <span key={'gw' + k} className="map-chip warn" role="alert" style={{ whiteSpace: 'normal', maxWidth: 520 }}>{t}</span>)}
         {geo.unplaced.length > 0 && <span className="map-chip warn" title={geo.unplaced.join(', ')}>Без координат: {geo.unplaced.length} скв.</span>}
       </div>
