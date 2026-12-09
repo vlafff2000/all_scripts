@@ -149,6 +149,26 @@ def point_ids(df: pd.DataFrame, module: str) -> pd.Series:
     return pd.Series([module + ":" + str(h) for h in hashed.tolist()], index=df.index, dtype=object)
 
 
+def _duck_snapshot(path, name, *, schema_only=False):
+    """Снимки Атласа неизменяемы. Файл открывается только на время чтения."""
+    try:
+        import duckdb
+    except ImportError as exc:
+        raise ValueError('Проект использует DuckDB. Обновите программу полным архивом ПХГ.') from exc
+    with duckdb.connect(str(path), read_only=True, config={'threads': '2', 'enable_external_access': 'false'}) as db:
+        row = db.execute('SELECT schema FROM _atlas_schemas WHERE name = ?', [name]).fetchone()
+        if row is None:
+            raise ValueError('Таблица %s отсутствует в снимке DuckDB.' % name)
+        schema = pa.ipc.read_schema(pa.BufferReader(row[0]))
+        if schema_only:
+            return schema
+        quoted = '"' + name.replace('"', '""') + '"'
+        frame = db.execute('SELECT * FROM ' + quoted).fetch_arrow_table()
+        arrays = [pa.nulls(frame.num_rows) if pa.types.is_null(field.type)
+                  else frame[field.name].cast(field.type) for field in schema]
+        return pa.Table.from_arrays(arrays, schema=schema).to_pandas()
+
+
 class AtlasData:
     """Один проект Атласа, прочитанный целиком: таблицы Карт строятся один раз при открытии."""
 
@@ -173,6 +193,11 @@ class AtlasData:
     def frame(self, name: str) -> Optional[pd.DataFrame]:
         if self._dir is None or not self.tables.get(name):
             return None
+        duck = self._dir / "tables.duckdb"
+        if duck.is_file():
+            return _duck_snapshot(duck, name)
+        if self.manifest.get("storage_engine") == "duckdb":
+            raise ValueError("Файл снимка DuckDB отсутствует. Проверьте копию проекта.")
         path = self._dir / (name + ".parquet")
         return pd.read_parquet(path) if path.is_file() else None
 
@@ -367,9 +392,17 @@ class AtlasData:
             return out
         for table, title in PARAM_TABLES.items():
             path = self._dir / (table + ".parquet")
-            if not self.tables.get(table) or not path.is_file():
+            if not self.tables.get(table):
                 continue
-            schema = pq.read_schema(path)
+            duck = self._dir / "tables.duckdb"
+            if duck.is_file():
+                schema = _duck_snapshot(duck, table, schema_only=True)
+            elif self.manifest.get("storage_engine") == "duckdb":
+                raise ValueError("Файл снимка DuckDB отсутствует. Проверьте копию проекта.")
+            elif path.is_file():
+                schema = pq.read_schema(path)
+            else:
+                continue
             elements = self.construction_elements() if table == "construction" else []
             for field in schema:
                 if field.name in PARAM_SKIP or not (pa.types.is_integer(field.type) or pa.types.is_floating(field.type)):
