@@ -209,3 +209,17 @@ def test_kru_percent_is_read_when_report_has_it():
     assert [r[16] for r in rows] == [30, 40, 50] and rows[0][5] in (None, "")
     s0 = study()
     assert all(r[16] is None for r in module.rows_of_study(s0, 1, 2)[0])
+
+
+def test_numeric_regime_names_and_wrapped_duration():
+    scan = g.scan_pages([[
+        'Мониторинг ГДИС',
+        '№    Название режима    Время работы    qg          Pман на ИП    В расчёт',
+        '                        сут             тыс.м³/сут  кгс/см²',
+        '1    1                  0.0034381       211.2       90.4505       V',
+        '                        1',
+        '2    2                  0.00634093      235.2       90.1691       V',
+    ]])
+    found = {item.label: item.values for item in scan.items}
+    assert found['Время работы'] == {'1': '0.00343811', '2': '0.00634093'}
+    assert found['Pман на ИП'] == {'1': '90.4505', '2': '90.1691'}
