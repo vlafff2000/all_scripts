@@ -354,6 +354,13 @@ def _assign_roles(cols: List[_Col], rows) -> str:
             if not c.role:
                 c.role = "label"
         return "matrix"
+    # NCReport записывает «Название режима» как число в таблице P(Q).
+    name_col = next((i for i, c in enumerate(cols) if starts(c.title, "Название режима")), None)
+    if name_col is not None:
+        for i, c in enumerate(cols):
+            if not c.role:
+                c.role = "label" if i <= name_col else "value"
+        return "regimes"
     first_value = next((i for i, c in enumerate(cols) if not c.role and any(r[i] and is_number(r[i]) for r in rows)), None)
     for i, c in enumerate(cols):
         if c.role:
@@ -375,14 +382,25 @@ def _table_items(cols: List[_Col], rows, groups: List[str], heading: str, method
     value_idx = [i for i, c in enumerate(cols) if c.role == "value"]
     real = [r for r in rows if any(c is not None for c in r)]
     if kind == "regimes":
-        key_col = next(i for i in label_idx if any(regime_key(r[i] or "") is not None for r in real))
-        for vi in value_idx:
-            it = Item("regimes", cols[vi].title, cols[vi].unit, method, heading, sig)
-            for r in real:
-                rk = regime_key(r[key_col] or "")
-                if rk is not None and r[vi] is not None:
-                    it.values[rk] = r[vi]
-            items.append(it)
+        key_col = next((i for i in label_idx if starts(cols[i].title, "Название режима")), None)
+        if key_col is None:
+            key_col = next(i for i in label_idx if any(regime_key(r[i] or "") is not None for r in real))
+        values = {vi: Item("regimes", cols[vi].title, cols[vi].unit, method, heading, sig) for vi in value_idx}
+        duration = next((vi for vi in value_idx if starts(cols[vi].title, "Время работы")), None)
+        previous = None
+        for row in real:
+            name = row[key_col] or ""
+            key = regime_key(name) or (str(int(name)) if name.isdecimal() else None)
+            if key is not None:
+                for vi, item in values.items():
+                    if row[vi] is not None:
+                        item.values[key] = row[vi]
+            elif previous is not None and duration is not None and row[duration] and row[duration].isdecimal() and sum(v is not None for v in row) == 1:
+                item = values[duration]
+                if re.fullmatch(r"\d+[.,]\d+", item.values.get(previous, "")):
+                    item.values[previous] += row[duration]
+            previous = key
+        items.extend(values.values())
         return items
     for r in real:
         label = " ".join(r[i] for i in label_idx if r[i])
