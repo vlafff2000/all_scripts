@@ -174,15 +174,15 @@ def model_pvt(path: str, warn=print) -> PVT:
                 scale = surface_pressure * kelvin(temperature[0]) / surface_temp
             except ValueError as e:
                 raise ValueError(f'PVZG, регион {i}, {at}: {e}') from e
-            dry.append((table, table_at, scale))
+            dry.append((table, table_at, scale, number(temperature[0])))
         if warn is not None:
             warn(f'PVZG: стандартные условия для Bg — {surface_pressure:g} бар, {surface_temp - 273.15:g} °C.')
     else:
-        dry = [(table, at, None) for table, at in records]
+        dry = [(table, at, None, None) for table, at in records]
     density = [values for values, _ in tables.get('DENSITY', [])]
     water = [values for values, _ in tables.get('PVTW', [])]
     regions = []
-    for i, (table, at, scale) in enumerate(dry):
+    for i, (table, at, scale, temperature_c) in enumerate(dry):
         location = f'{gas_keyword}, регион {i + 1}, {at}'
         if len(table) < 6 or len(table) % 3:
             middle = 'Z' if scale is not None else 'Bg'
@@ -194,10 +194,14 @@ def model_pvt(path: str, warn=print) -> PVT:
             gas = [[number(v) for v in table[j:j + 3]] for j in range(0, len(table), 3)]
             if any(row[0] <= 0 for row in gas) or rho <= 0:
                 raise ValueError('давление и плотность газа должны быть положительными')
+            pvzg = None
             if scale is not None:
+                pvzg = sorted(tuple(row) for row in gas)
                 # Bg = (Pст/P) × (T/Tст) × Z, стандартный газ принят идеальным.
                 gas = [(p, scale * z / p, mu) for p, z, mu in gas]
             pvt = PVT(*zip(*gas), ro_std=rho, warn=warn if len(dry) == 1 else None)
+            pvt.pvzg = pvzg   # исходные (абсолютное P, Z, вязкость), при наличии явного PVZG
+            pvt.pvzg_temperature_c = temperature_c
         except ValueError as e:
             raise ValueError(f'{location}: {e}') from e
         wet = water[i] if len(water) == len(dry) else water[0] if len(water) == 1 else ()

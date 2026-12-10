@@ -155,6 +155,8 @@ def test_pvzg_uses_temperature_per_region_and_surface_conditions(tmp_path):
     np.testing.assert_allclose(local.get_bg([200., 200.]), [1.2 * 1.2 * 0.9 / 200, 1.2 * 0.8 / 200])
     np.testing.assert_allclose(local.lam([200., 200.]), [1 / 0.03, 1 / 0.02])
     assert pvt.tables[1].water == (100, 1.01, 0.00004)
+    assert pvt.tables[0].pvzg == [(25., .95, .015), (200., .8, .02)]
+    assert pvt.tables[1].pvzg_temperature_c == 86.85
 
 
 def test_pvzg_uses_metric_defaults_without_stcond(tmp_path):
