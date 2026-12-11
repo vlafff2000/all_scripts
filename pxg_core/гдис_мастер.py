@@ -46,8 +46,8 @@ def _item_view(it: pdf.Item) -> dict:
 
 def templates(folder: str, mapping_file: str = "", method_pref: str = "4") -> dict:
     """Шаблоны отчётов папки: {templates: [...], files, errors: [{file, error}]}."""
-    files = pdf.find_reports(folder)
-    scans = scan_many(files)
+    with pdf.report_sources([path.strip().strip('"') for path in folder.splitlines() if path.strip()]) as (files, _):
+        scans = scan_many(files)
     errors = [{"file": s.file, "error": s.error} for s in scans if s.error]
     groups: Dict[str, List[pdf.Scan]] = {}
     for s in scans:

@@ -190,11 +190,15 @@ async def gdis_templates(request: Request):
     except Exception:
         return _err("Ожидался JSON.")
     folder = str(body.get("folder") or "").strip()
-    if not os.path.isdir(folder):
-        return _err("Папка не найдена: %s" % folder, 404)
+    if not folder:
+        return _err("Укажите файлы или папку с отчётами.")
     try:
         data = await run_in_threadpool(wizard.templates, folder, str(body.get("mapping") or "").strip(),
                                        str(body.get("method") or "4").strip() or "4")
+    except FileNotFoundError as e:
+        return _err(str(e), 404)
+    except (ValueError, OSError) as e:
+        return _err(str(e))
     except Exception as e:
         return _err("Отчёты не прочитались: %s: %s" % (type(e).__name__, e), 500)
     return JSONResponse(data)

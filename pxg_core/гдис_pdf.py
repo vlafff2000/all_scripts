@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import logging
 import os
@@ -130,24 +131,58 @@ def is_pdf(path: str) -> bool:
 
 def find_reports(folder: str) -> List[str]:
     """PDF в папке и подпапках: по содержимому (%PDF), расширение не важно — отчёты бывают без него; плюс готовый вывод OCR MinerU."""
+    from . import ocr_blocks
+
     found: List[str] = []
-    ocr_files: List[str] = []
-    for root, _dirs, files in os.walk(folder):
-        for name in sorted(files):
-            full = os.path.join(root, name)
+    for root, dirs, names in os.walk(folder):
+        dirs.sort()
+        for name in sorted(names):
             if name.startswith(("~", ".")):
                 continue
-            if name.lower().endswith("_content_list.json"):
-                ocr_files.append(full)
-                continue
-            if name.lower().endswith((".xlsx", ".xls", ".zip", ".docx", ".txt", ".json")):
-                continue
-            if is_pdf(full):
+            full = os.path.join(root, name)
+            if name.lower().endswith((".json", ".md")):
+                if ocr_blocks.is_ocr_file(full, report="гидродинамическом исследовании"):
+                    found.append(full)
+            elif not name.lower().endswith((".xlsx", ".xls", ".zip", ".docx", ".txt")) and is_pdf(full):
                 found.append(full)
-    from . import ocr_mineru
-    paired = {ocr_mineru.sidecar(f) for f in found}
-    found += [f for f in ocr_files if f not in paired]       # OCR без PDF рядом читается сам по себе (markdown — только рядом с PDF)
-    return sorted(found)
+    pdf_keys = {ocr_blocks.ocr_stem(path) for path in found if not ocr_blocks.ocr_priority(path)}
+    return sorted(path for path in found if not ocr_blocks.ocr_priority(path) or ocr_blocks.ocr_stem(path) not in pdf_keys)
+
+
+@contextmanager
+def report_sources(paths: List[str]):
+    """Выбранные файлы и отчёты из папок/ZIP, без дублей PDF и его представлений OCR."""
+    import tempfile
+    from . import ocr_blocks, ocr_mineru
+
+    with tempfile.TemporaryDirectory() as tmp:
+        candidates = []
+        for i, path in enumerate(paths):
+            if os.path.isdir(path):
+                candidates.extend(find_reports(path))
+            elif os.path.isfile(path) and path.lower().endswith(".zip"):
+                candidates.extend(find_reports(unpack_zip(path, os.path.join(tmp, str(i)))))
+            elif os.path.isfile(path) and (ocr_mineru.is_ocr_output(path) or is_pdf(path)):
+                candidates.append(path)
+            elif not os.path.exists(path):
+                raise FileNotFoundError("Отчёт, папка или ZIP не найдены: %s" % path)
+            else:
+                raise ValueError("Неподдерживаемый тип отчёта: %s" % path)
+        groups = {}
+        for path in candidates:
+            path = os.path.abspath(path)
+            if not ocr_mineru.is_ocr_output(path) and is_pdf(path):
+                path = ocr_mineru.sidecar(path) or path
+            key = ocr_blocks.ocr_stem(path)
+            current = groups.get(key)
+            if current is None or ocr_blocks.ocr_priority(path) > ocr_blocks.ocr_priority(current):
+                groups[key] = path
+        files = sorted(groups.values())
+        try:
+            root = os.path.commonpath([os.path.dirname(path) for path in files]) if files else tmp
+        except ValueError:  # разные диски Windows
+            root = os.path.dirname(files[0])
+        yield files, root
 
 
 def unpack_zip(path: str, target: str) -> str:
@@ -186,7 +221,7 @@ def is_number(text: str) -> bool:
 
 def is_unit(text: str) -> bool:
     """Единица измерения целиком: «кгс/см²», «МПа²/(тыс.м³/сут)», «б. р.», «°C» (слова вроде «работы» — нет)."""
-    t = text.strip().lower().replace("м³", "м").replace("м3", "м")
+    t = text.strip().lower().replace("м³", "м").replace("м3", "м").replace("см2", "см²")
     if not t or len(t) > 40 or is_number(t):
         return False
     tokens = [x for x in _UNIT_SPLIT.split(t) if x]
@@ -200,7 +235,7 @@ def join_unit(parts: List[str]) -> str:
     return out.replace("/ ", "/").strip()
 
 
-REGIME = re.compile(r"^\s*(статика|режим\s*№?\s*(\d+))\s*$", re.I)
+REGIME = re.compile(r"^\s*(статика|режим\s*(?:№|n[oо°]?\.?)?\s*(\d+))\s*$", re.I)
 
 
 def regime_key(text: str) -> Optional[str]:

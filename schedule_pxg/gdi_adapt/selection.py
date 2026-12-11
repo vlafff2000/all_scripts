@@ -126,6 +126,12 @@ def build_studies(df: pd.DataFrame, cols: Dict[str, str], st: Settings) -> Tuple
     n0 = len(d)
     d["wbp"], d["bhp"], d["q"] = (_numbers(d[c]) for c in ("wbp", "bhp", "q"))
     d["d"] = _dates(d["d"])
+    if {"№ п/п", "№ режима"}.issubset(df.columns):
+        # В книге из отчётов шапка исследования заполнена только в первой строке блока.
+        starts = df["№ п/п"].notna() | d["w"].notna()
+        rows = ~starts & df["№ режима"].notna()
+        headers = ["w", "d", "wbp"]
+        d.loc[rows, headers] = d[headers].groupby(starts.cumsum()).ffill().loc[rows, headers]
     d = d.dropna()
     notes: List[str] = []
     if len(d) < n0:

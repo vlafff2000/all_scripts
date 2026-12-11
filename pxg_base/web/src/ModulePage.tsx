@@ -96,6 +96,7 @@ function QcPanel({ report, moduleId }: { report: QcReport; moduleId: string }) {
 export default function ModulePage({ module }: { module: ModuleInfo }) {
   const [values, setValues] = useState<Record<string, string>>(() => {
     const saved = loadForm(module.id)
+    if (module.id === 'База_ГДИ_из_отчётов_PDF' && !saved.files && saved.folder) saved.files = saved.folder
     return Object.fromEntries(module.params.map(p => [p.id, saved[p.id] ?? p.default]))
   })
   const [outDir, setOutDir] = useState(() => loadForm(module.id).out_dir ?? '')
@@ -219,7 +220,7 @@ export default function ModulePage({ module }: { module: ModuleInfo }) {
           <div className="actions">
             <button className="primary" type="submit" disabled={running}>{running ? 'Выполняется…' : 'Запустить'}</button>
             {module.id === 'База_ГИС' && <button type="button" className="quiet" onClick={() => { setTouched(true); if (!(values.file || '').trim()) return; setLegend(l => !l) }}>Легенда пачек</button>}
-            {module.id === 'База_ГДИ_из_отчётов_PDF' && <button type="button" className="quiet" onClick={() => { setTouched(true); if (!(values.folder || '').trim()) return; setGdis(g => !g) }}>Сопоставление шапок</button>}
+            {module.id === 'База_ГДИ_из_отчётов_PDF' && <button type="button" className="quiet" onClick={() => { setTouched(true); if (!(values.files || '').trim()) return; setGdis(g => !g) }}>Сопоставление шапок</button>}
             {module.check && <button type="button" className="quiet" onClick={check} disabled={checking || running}>{checking ? 'Проверка…' : 'Проверить исходники'}</button>}
             <span className="muted keys">Ctrl+Enter — запустить</span>
             {touched && missing.length > 0 && <span className="field-error">Заполните обязательные поля.</span>}
@@ -231,7 +232,7 @@ export default function ModulePage({ module }: { module: ModuleInfo }) {
 
       {legend && (values.file || '').trim() && <LegendPanel key={values.file} file={values.file.trim()} onClose={() => setLegend(false)} />}
 
-      {gdis && (values.folder || '').trim() && <GdisPanel key={values.folder} folder={values.folder.trim()} mapping={(values.mapping || '').trim()} method={(values.method || '4').trim()} onClose={() => setGdis(false)} />}
+      {gdis && (values.files || '').trim() && <GdisPanel key={values.files} folder={values.files.trim()} mapping={(values.mapping || '').trim()} method={(values.method || '4').trim()} onClose={() => setGdis(false)} />}
 
       {qc && <QcPanel report={qc} moduleId={module.id} />}
 
