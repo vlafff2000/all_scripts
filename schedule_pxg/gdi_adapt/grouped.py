@@ -293,7 +293,7 @@ class GroupedBatch(al.AutoBatch):
                         report['skipped'][g.wname] = str(exc)
                 active = {date: group for date, group in active.items() if group}
                 proposed, fixed = {}, {}
-                measured, tried, damping, observations = {}, {}, {}, {}
+                measured, tried, damping, observations, targets = {}, {}, {}, {}, {}
                 end = next((date for _, date in sorted(steps, key=lambda step: step[1]) if date > restart_date), None)
                 for k in range(self.st.max_iter + 1):
                     if not active:
@@ -334,6 +334,11 @@ class GroupedBatch(al.AutoBatch):
                                        p_res_model=[al._f(r.get('wbp')) for r in model_rows[g.wname]],
                                        bhp_model=[al._f(r.get('wbhp')) for r in model_rows[g.wname]])
                             iteration['wells'][g.wname] = row
+                            if self.st.target == 'auto_curve':
+                                if k == 0:
+                                    targets[key] = al.curve_target.choose(g, self.st, self.cfg.ab_q_units, complete)
+                                al.curve_target.score(row, g, targets[key], self.cfg.ab_q_units, k, complete)
+                                err = row.get('err_curve') if k == 0 and targets[key].curve else row['err']
                             current = proposed.get(key, {'inc': 1.0, 'd': None, 'source': 'текущая модель'})
                             if k:
                                 iteration['mults'][g.wname] = current
@@ -357,7 +362,7 @@ class GroupedBatch(al.AutoBatch):
                                 snapshot_error = exc
                                 row['phase_notes'].append(str(exc))
                             old = item['results'].get(g.wname)
-                            if row['err'] is not None and (old is None or err < old['err']):
+                            if row['err'] is not None and err is not None and (old is None or err < old['err']):
                                 item['results'][g.wname] = dict(**current, err=err, k=k)
                             if k and not complete:
                                 reason = 'Подбор остановлен: ' + ' '.join(rate_notes)
@@ -388,7 +393,8 @@ class GroupedBatch(al.AutoBatch):
                                 else:
                                     if snapshot_error is not None:
                                         raise snapshot_error
-                                    fit = al.adapt_well(g, snapshot, self.pvt, self.cfg)
+                                    target = targets.get(key, al.curve_target.Target())
+                                    fit = al.adapt_well(target.for_fit(g, self.cfg.ab_q_units), snapshot, self.pvt, self.cfg)
                                     (lo, hi), _ = self.cfg.bounds_for(g.wname)
                                     if not math.isfinite(fit.pi_mult) or not math.isfinite(fit.d):
                                         raise ValueError('Формула не вернула конечные WPIMULT и DFAC.')

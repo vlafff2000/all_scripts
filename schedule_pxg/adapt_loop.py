@@ -25,7 +25,7 @@ from .gdi_adapt.selection import chosen_for_kit
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOOPS: Dict[str, dict] = {}
 _ids = itertools.count(1)
-KEYS = ('exe', 'model', 'workdir', 'restart', 'date', 'threshold_pct', 'max_iter', 'metric', 'wells', 'batch', 'snapshots', 'accept_formula', 'gpu', 'work_min', 'rest_min', 'work_steps', 'copy_ext', 'full_dirs', 'run_mode', 'manual_group')
+KEYS = ('exe', 'model', 'workdir', 'restart', 'date', 'threshold_pct', 'max_iter', 'metric', 'wells', 'batch', 'snapshots', 'accept_formula', 'gpu', 'work_min', 'rest_min', 'work_steps', 'copy_ext', 'full_dirs', 'run_mode', 'manual_group', 'target', 'curve_dev_pct')
 
 
 def _find_data(path: str) -> str:
@@ -241,11 +241,14 @@ def start(p, folder: str, opts: dict, sel, cfg: Config) -> dict:
             well_thr[g.wname] = float(thr)
     st = autoloop.LoopSettings(threshold_pct=_num(opts.get('threshold_pct'), float, 10.0), max_iter=_num(opts.get('max_iter'), int, 3),
                                metric=str(opts.get('metric') or 'dp2'), well_threshold=well_thr,
+                               target=str(opts.get('target') or 'points'), curve_dev_pct=_num(opts.get('curve_dev_pct'), float, 5.0),
                                work_min=_num(opts.get('work_min'), float, 60.0), rest_min=_num(opts.get('rest_min'), float, 30.0), work_steps=_num(opts.get('work_steps'), int, 1))
     if st.work_min == 0:  # прежняя сохранённая настройка «сутки»: переводим на час во всех режимах
         st.work_min = 60.0
     if st.max_iter < 0 or not 0 <= st.threshold_pct < float('inf') or st.metric not in ('dp2', 'regimes'):
         raise ValueError('Задайте допустимые порог, метрику и число итераций.')
+    if st.target not in ('points', 'auto_curve') or not 0 <= st.curve_dev_pct < float('inf'):
+        raise ValueError('Проверьте режим выбора цели и порог отклонения точек от кривой.')
     if not 0 <= st.work_min < float('inf') or not 0 <= st.rest_min < float('inf') or st.work_steps < 1:
         raise ValueError('Проверьте длительность и число шагов тестового режима.')
     if st.work_min <= 0:

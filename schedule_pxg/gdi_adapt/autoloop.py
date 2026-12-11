@@ -23,6 +23,7 @@ import numpy as np
 
 from . import case_build as cb
 from . import depression as dpm
+from . import curve_target
 from . import regime_run as rr
 from .adapt import adapt_well
 from .errors import AdaptError, PhaseMismatch
@@ -50,6 +51,8 @@ class LoopSettings:
     work_min: float = 60.0                      # общая длительность работы одного режима, мин
     work_steps: int = 1                         # число расчётных шагов внутри одного режима
     rest_min: float = 30.0                      # остановка после каждого режима, мин
+    target: str = 'points'                      # points | auto_curve
+    curve_dev_pct: float = 5.0                   # максимальное отклонение точки от A·Q+B·Q² для переключения
 
     def thr(self, w: str) -> float:
         return float(self.well_threshold.get(w, self.threshold_pct))
@@ -299,6 +302,7 @@ class AutoLoop:
         self.start = next(iter(dates))
         self.model_data, self.workdir, self.runner = model_data, workdir, runner
         self.gdis = {g.wname: g for g in gdis}
+        self.targets = {}
         self.cfg, self.pvt, self.st = cfg, pvt, settings or LoopSettings()
         self.restart, self.journal, self.on_update = restart, journal, on_update
         self.cancel = threading.Event()
@@ -331,7 +335,8 @@ class AutoLoop:
         """Скважина в модели не отдаёт режимы ГДИ: депрессия модели от дебита не зависит (прижата к ограничению по забойному давлению),
         ошибка в сотни процентов не меняется от мульта. Подбор бесполезен, причина пишется в «пропущено» и видна в подтверждении."""
         dm = [x for x in (wr.get('dep_model') or []) if x is not None]
-        dg = [x for x in (wr.get('dep_gdi') or []) if x is not None]
+        reference = 'dep_curve' if wr.get('target_used') == 'curve' else 'dep_gdi'
+        dg = [x for x in (wr.get(reference) or []) if x is not None]
         if wr.get('err') is None or wr['err'] < 300.0 or len(dm) < 2 or len(dg) < 2 or min(dm) <= 0 or min(dg) <= 0 or len(hist) < 2:
             return False
         flat_model = max(dm) / min(dm) < 1.05
@@ -372,6 +377,10 @@ class AutoLoop:
                         'q': [float(x) for x in g.q], 'ab_q_scale': CONVERSION['flow_rate'][self.cfg.ab_q_units], 'e': _f(_log_ratio(ref_m, ref_g)) if not issues else None,
                         'a_model': _f(c['a_model']), 'b_model': _f(c['b_model']), 'a_gdi': _f(g.a), 'b_gdi': _f(g.b),
                         'floor_pct': _f(curve_floor_pct(g.q, c['dp2_gdi']))}
+            if self.st.target == 'auto_curve':
+                if k == 0:
+                    self.targets[w] = curve_target.choose(g, self.st, self.cfg.ab_q_units, not issues)
+                curve_target.score(wells[w], g, self.targets[w], self.cfg.ab_q_units, k, not issues)
         if k == 0:
             for w in self.gdis.keys() - self.snapshots.keys():
                 try:
@@ -403,7 +412,8 @@ class AutoLoop:
             try:
                 if self.phase_cells is not None:
                     self.phase_cells.attach(snap, g, self.cfg)
-                r = adapt_well(g, snap, self.pvt, self.cfg)
+                target = self.targets.get(w, curve_target.Target())
+                r = adapt_well(target.for_fit(g, self.cfg.ab_q_units), snap, self.pvt, self.cfg)
             except PhaseMismatch as e:
                 self.state.setdefault('skipped', {})[w] = str(e)
                 continue
@@ -588,22 +598,27 @@ class AutoBatch:
                  accept_formula: bool = False, on_update: Optional[Callable[[dict], None]] = None):
         self.model_data, self.workdir, self.runner, self.cfg, self.pvt = model_data, workdir, runner, cfg, pvt
         self.st, self.restart, self.journal, self.snapshots = settings or LoopSettings(), restart, journal, snapshots
-        self.accept_formula, self.on_update = accept_formula, on_update
+        self.accept_formula, self.on_update = accept_formula and self.st.target == 'points', on_update
         self.phase_cells = None
-        if accept_formula and getattr(pvt, 'source', None):
+        if self.accept_formula and getattr(pvt, 'source', None):
             from .model_phases import ModelCells
             self.phase_cells = ModelCells(model_data)
         # от поздних дат к ранним: рестарт с шага D перезаписывает результаты рабочей копии ПОСЛЕ D, ранние шаги целы
         self.groups = dict(sorted(group_by_date(gdis).items(), reverse=True))
         self.cancel = threading.Event()
         self.loop: Optional[AutoLoop] = None
-        self.state = {'status': 'idle', 'message': '', 'stop_reason': '', 'started': 0.0, 'dates': [
+        self.state = {'status': 'idle', 'message': '', 'stop_reason': '', 'started': 0.0,
+                      'target_config': self._target_config(), 'dates': [
             {'date': d.strftime('%Y-%m-%d'), 'wells': [g.wname for g in gs], 'status': 'queued', 'runs': 0, 'results': {}} for d, gs in self.groups.items()]}
         self._load()
 
     # --- состояние на диске ---
     def _path(self) -> str:
         return os.path.join(self.workdir, 'batch.json')
+
+    def _target_config(self):
+        return {'target': self.st.target, 'metric': self.st.metric,
+                **({'curve_dev_pct': self.st.curve_dev_pct} if self.st.target == 'auto_curve' else {})}
 
     def _load(self) -> None:
         try:
@@ -612,6 +627,8 @@ class AutoBatch:
         except (OSError, ValueError):
             return
         if old.get('run_id'):
+            return
+        if old.get('target_config', {'target': 'points', 'metric': self.st.metric}) != self.state['target_config']:
             return
         # Не пропускаем дату, которую прежняя версия завершила сразу по порогу:
         # нужен базовый прогон и заданное число итераций с мультами.

@@ -287,6 +287,7 @@ export interface AdaptVerifyRow {
   well: string; date: string; date_orig: string; ran_on_model: boolean; status: string; reason: string; err_pct: number | null
   threshold_pct: number | null; iteration: number | null; pi_mult: number | null
   regimes: { q: number | null; dep_gdi: number | null; dep_model: number | null; err_pct: number | null; modeled: boolean
+    q_model?: number | null; dp2_curve?: number | null; err_curve_pct?: number | null
     p_res_gdi: number | null; bhp_gdi: number | null; p_res_model: number | null; bhp_model: number | null
     dep_model_before: number | null; p_res_model_before: number | null; bhp_model_before: number | null }[]
 }
@@ -448,11 +449,14 @@ export interface LoopOpts {
   exe: string; model: string; workdir: string; restart: string; date: string; threshold_pct: number; max_iter: number; metric: 'regimes' | 'dp2'; wells: string[]
   batch: boolean; snapshots: string; accept_formula: boolean; gpu: boolean
   run_mode: "dates" | "intervals" | "full"; manual_group: boolean; work_min: number; rest_min: number
+  target: 'points' | 'auto_curve'; curve_dev_pct: number
 }
 export interface LoopWell {
   err: number | null; err_dep: number | null; err_dp2: number | null; p_res_gap: number | null; e: number | null
   dep_model: (number | null)[]; dep_gdi: (number | null)[]; q: number[]; a_model: number | null; b_model: number | null; a_gdi: number | null; b_gdi: number | null
   dp2_gdi?: (number | null)[]; dp2_model?: (number | null)[]; q_model?: (number | null)[]
+  dp2_curve?: number[]; err_curve?: number | null
+  calibration_target?: 'points' | 'curve'; target_used?: 'points' | 'curve'; target_reason?: string
   ab_q_scale?: number; snapshot_error?: string; phase_notes?: string[]
 }
 export interface LoopMult { inc: number; d: number | null; source?: string; problems?: string[] }
