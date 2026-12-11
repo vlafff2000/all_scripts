@@ -7,23 +7,27 @@ from pxg_core import гдис_карта as kart
 from pxg_core import гдис_pdf as pdf
 from pxg_core import qc
 from pxg_core.qc import Report
+from pxg_base.webspec import lines_of
 
 
 def check_gdis(values: Dict[str, str]) -> Report:
-    rep = Report(title="База ГДИ из PDF-отчётов")
-    folder = (values.get("folder") or "").strip()
-    if not qc.check_path(rep, folder, "Папка с PDF-отчётами", "folder"):
-        if not folder:
-            rep.error("FILE", "Не указана папка с PDF-отчётами")
+    rep = Report(title="База ГДИ из отчётов")
+    paths = lines_of(values.get("files") or values.get("folder") or "")
+    if not paths:
+        rep.error("FILE", "Не указаны файлы или папка с отчётами")
         return rep
     for key, label in (("db", "Прежняя база"), ("groups", "Таблица «скважина → ГСП»")):
         if (values.get(key) or "").strip():
             qc.check_path(rep, values[key].strip(), label)
-    files = pdf.find_reports(folder)
-    if not files:
-        rep.note("FILE", "В папке нет PDF-файлов", file=folder)
+    try:
+        with pdf.report_sources(paths) as (files, _):
+            if not files:
+                rep.note("FILE", "Отчётов PDF, Markdown или JSON не найдено")
+                return rep
+            scans = [pdf.scan_report(path) for path in files]
+    except (ValueError, OSError, pdf.zipfile.BadZipFile) as exc:
+        rep.error("FILE", str(exc))
         return rep
-    scans = [pdf.scan_report(f) for f in files]
     templates = {sc.fingerprint for sc in scans if not sc.error}
     wells = set()
     for sc in scans:

@@ -138,3 +138,13 @@ def test_xlsx(tmp_path):
     kind, sheets = extract.extract(GDI, "r.pdf")
     p = extract.write_xlsx(sheets, str(tmp_path / "db.xlsx"))
     assert kind == "gdi" and "ГДИ_режимы" in load_workbook(p).sheetnames
+
+
+def test_gdi_numbered_flowline_modes_without_dikt():
+    md = GDI.replace(">Режим 1<", ">1<").replace(">Режим 2<", ">2<")
+    md = md.replace("тыс.м3/сут</td>", "тыс. $M^{3}$ /сут</td>")
+    md = md.replace("<td>20</td><td>25</td>", "<td></td><td></td>")
+    modes = extract.extract_gdi(md, "test.md")["ГДИ_режимы"][1]
+    assert [row[5] for row in modes] == [0, 534.78, 727.44]
+    assert [row[6] for row in modes] == [98, 96.3, 95.2]
+    assert all(row[3] is None and row[10] is None for row in modes)

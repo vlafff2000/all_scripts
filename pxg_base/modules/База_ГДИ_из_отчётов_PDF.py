@@ -5,10 +5,10 @@
 образце базы ГДИ, который читает Газовый Атлас.
 
 Откуда берутся значения: a, b и Рпл — «Результаты метода»; дебит, Рзаб (Pман на ИП) и dP — таблица «P(Q) на ИП»; Руст и
-Туст — «Данные на режимах». % КРУ берётся из отчёта, если он есть (исследование в шлейф). Чего в отчёте нет (ГСП), остаётся пустым; ГСП и пустые a, b, Рпл жёлтые и перечислены на листе «Не распознано»:
+Туст — «Данные на режимах». % КРУ берётся из отчёта, если он есть (исследование в шлейф). Отсутствующие значения остаются пустыми; пустые ГСП, a, b, Рпл жёлтые и перечислены на листе «Не распознано»:
 итоговое слово за инженером, исправления вносятся прямо в «Лист1».
 
-Параметры: --folder (папка с отчётами или ZIP), --db (прежняя база для дозаписи), --groups (таблица «скважина → ГСП»),
+Параметры: --files (PDF, Markdown, JSON, папка или ZIP), --db (прежняя база для дозаписи), --groups (таблица «скважина → ГСП»),
 --output. Строки прежней базы не перезаписываются: ручные
 правки инженера сохраняются, повторное исследование той же скважины за ту же дату пропускается и указано в «Не распознано».
 """
@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import os
 import re
-import tempfile
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
@@ -43,21 +42,23 @@ HOW = {
 IN_FLOWLINE, IN_ATMOSPHERE = "в шлейф", "в атмосферу"
 
 
-def delivery_method(sposob, method_text, kru, dshb) -> Tuple[str, str]:
+def delivery_method(sposob, method_text, kru, dshb, fallback: str = "") -> Tuple[str, str]:
     """Метод исследования по способу вывода газа: в атмосферу (ДИКТ, диаметры шайбы) или в шлейф (% раскрытия КРУ).
 
     `kru` и `dshb` — значения по режимам. Возвращает (метод, замечание): без признаков или при двух сразу метод пуст,
     решает инженер (замечание попадает на лист «Не распознано»)."""
-    dikt = bool(re.search(r"дикт", "%s %s" % (sposob or "", method_text or ""), re.I))
-    washer = any(to_number(v) is not None for v in dshb)
-    krus = any(to_number(v) is not None for v in kru)
-    if (dikt or washer) and krus:
-        return "", "в отчёте и ДИКТ/шайба, и %% КРУ: метод не выбран, проставьте «%s» или «%s» вручную" % (IN_ATMOSPHERE, IN_FLOWLINE)
-    if dikt or washer:
+    text = "%s %s" % (sposob or "", method_text or "")
+    atmospheric = bool(re.search(r"дикт|в атмосферу", text, re.I)) or any((to_number(v) or 0) > 0 for v in dshb)
+    flowline = bool(re.search(r"в шлейф", text, re.I)) or any(to_number(v) is not None for v in kru)
+    if atmospheric and flowline:
+        return "", "в отчёте есть признаки исследования в атмосферу и в шлейф: укажите метод вручную"
+    if atmospheric:
         return IN_ATMOSPHERE, ""
-    if krus:
+    if flowline:
         return IN_FLOWLINE, ""
-    return "", "нет ни ДИКТ и диаметров шайбы, ни % КРУ: метод (в шлейф / в атмосферу) не определён"
+    if fallback:
+        return fallback, ""
+    return "", "способ выпуска газа не указан: при необходимости выберите «в шлейф» или «в атмосферу»"
 
 
 def to_number(v):
@@ -71,7 +72,7 @@ def num(x, nd: int = 10):
     return None if x is None else round(float(x), nd)
 
 
-def rows_of_study(study: kart.Study, n: int, group) -> Tuple[List[list], List[tuple]]:
+def rows_of_study(study: kart.Study, n: int, group, delivery: str = "") -> Tuple[List[list], List[tuple]]:
     """Строки блока исследования и список замечаний (поле, текст) к нему."""
     notes: List[tuple] = []
     sposob = study.sposob
@@ -81,10 +82,10 @@ def rows_of_study(study: kart.Study, n: int, group) -> Tuple[List[list], List[tu
         notes.append(("метод исслед.", "метод «%s» не сопоставлен с принятым в базе (ИД → «стац»): записан как есть"
                       % study.method_raw))
     flow_method, why = delivery_method(sposob, study.method_raw, [r.cells.get("kru") for r in study.modes],
-                                       [r.cells.get("dshb") for r in study.modes])
+                                       [r.cells.get("dshb") for r in study.modes], fallback=delivery)
     if why:
         notes.append(("метод", why))
-    modes = [r for r in study.modes if r.q is not None]
+    modes = [r for r in study.modes if r.q is not None and r.q > 0]
     used = [r for r in modes if r.in_calc] or modes
     top = max(used, key=lambda r: r.q) if used else None
     static = study.static
@@ -113,7 +114,9 @@ def rows_of_study(study: kart.Study, n: int, group) -> Tuple[List[list], List[tu
         row[18] = num(r.cells.get("p_ann"))
         row[21] = num(r.p_ip)
         row[22] = num(dp, 4)
-        if not r.in_calc:
+        if r.q == 0:
+            row[23] = "нулевой дебит — без отбора"
+        elif not r.in_calc:
             row[23] = "режим не вошёл в расчёт a и b"
         if i == 0:
             row[24] = flow_method or None
@@ -186,7 +189,7 @@ def db_keys(df: Optional[pd.DataFrame]) -> set:
 
 
 def build(studies: List[kart.Study], groups: Dict[str, object], start: int = 1,
-          taken: Optional[set] = None) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+          taken: Optional[set] = None, delivery: str = "") -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Таблица базы, замечания, режимы подробно. `taken` — исследования, уже лежащие в прежней базе."""
     taken = set(taken or ())
     wide: List[list] = []
@@ -214,7 +217,7 @@ def build(studies: List[kart.Study], groups: Dict[str, object], start: int = 1,
             continue
         taken.add(key)
         seen[key] = s.file
-        rows, notes = rows_of_study(s, n, groups.get(s.well))
+        rows, notes = rows_of_study(s, n, groups.get(s.well, s.group), delivery)
         wide.extend(rows)
         n += 1
         for f, t in list(s.issues) + notes:
@@ -222,8 +225,9 @@ def build(studies: List[kart.Study], groups: Dict[str, object], start: int = 1,
         for r in s.modes:
             detail.append({"Файл": s.file, "Скважина": s.well, "Дата начала": s.started, "Режим": r.n,
                            "Dшб, мм": r.cells.get("dshb"), "Дебит в таблице режимов": r.cells.get("q_table"), "Дебит P(Q), тыс.м3/сут": r.q,
-                           "Pтруб": r.cells.get("p_tube"), "Pзатруб": r.cells.get("p_ann"), "Ту": r.cells.get("tu"),
+                           "Рман": r.cells.get("p_gauge"), "Pтруб": r.cells.get("p_tube"), "Pзатруб": r.cells.get("p_ann"), "Ту": r.cells.get("tu"),
                            "Рзаб": r.p_ip, "dP": r.dp, "В расчёт": "да" if r.in_calc else "нет",
+                           "% КРУ": r.cells.get("kru"), "Примечание": "Без отбора" if r.q == 0 else "",
                            "Перфорация, м": "; ".join("%g–%g" % p for p in s.perforations),
                            "Метод обработки (a, b)": s.method_title, "Рпл": s.p_res, "Qабс.своб": s.q_aof, "Qсвоб": s.q_free,
                            "Шаблон": s.template})
@@ -232,11 +236,11 @@ def build(studies: List[kart.Study], groups: Dict[str, object], start: int = 1,
 
 def summary(files: int, studies: List[kart.Study], new_rows: pd.DataFrame, bad: pd.DataFrame, kept: int) -> pd.DataFrame:
     wells = int(new_rows["№скв"].nunique()) if not new_rows.empty else 0
-    rows = [["PDF-файлов обработано", files], ["Исследований добавлено", int(new_rows["№скв"].notna().sum())],
+    rows = [["Отчётов обработано", files], ["Исследований добавлено", int(new_rows["№скв"].notna().sum())],
             ["Скважин", wells], ["Строк-режимов", len(new_rows)], ["Исследований в прежней базе (сохранены)", kept],
             ["Замечаний (лист «Не распознано»)", len(bad)],
             ["Столбец «% КРУ»", "берётся из отчёта по режимам, если он там есть (исследование в шлейф); иначе пуст (диаметр шайбы Dшб — на листе «Режимы (подробно)»)"],
-            ["Столбец «метод»", "«в атмосферу» — в отчёте ДИКТ или диаметры шайбы; «в шлейф» — есть % КРУ; нет признаков или оба сразу — пусто (замечание)"],
+            ["Столбец «метод»", "«в атмосферу» — в отчёте ДИКТ или диаметры шайбы; «в шлейф» — есть % КРУ; без признаков можно указать способ в настройках; при противоречии — замечание"],
             ["Допущение: способ исследования", "берётся из отчёта («ДИКТ» + число); если его нет — пусто"],
             ["Допущение: Тст. затр", "равна Тст. тр: в отчёте одна температура статики Ту"],
             ["Допущение: Qmax и DPmax", "дебит и dP режима с наибольшим дебитом среди вошедших в расчёт"],
@@ -312,44 +316,50 @@ def write(path: str, wide: pd.DataFrame, bad: pd.DataFrame, detail: pd.DataFrame
 
 # версия правил чтения отчётов: увеличивать при любой правке гдис_pdf.scan_report / layout_pages / scan_pages,
 # иначе дополнение возьмёт старый разбор. Сопоставление шапок (mapping) в кэш не входит: оно применяется при каждом запуске.
-PARSE_VERSION = 1
+PARSE_VERSION = 2
 SCHEMA_VERSION = "gdis_pdf-1"
 
 
 def main(argv=None):
     args = параметры.parse(
-        "База ГДИ из PDF-отчётов «Мониторинг ГДИС»", argv,
+        "База ГДИ из отчётов «Мониторинг ГДИС»", argv,
+        files="PDF, Markdown, JSON, папки или ZIP, по одному пути в строке",
+        delivery="при отсутствии в отчёте: auto, flowline (в шлейф), atmosphere (в атмосферу)",
         folder="папка с PDF-отчётами или ZIP-архив", db="прежняя база ГДИ для дозаписи, необязательно",
         groups="таблица «скважина → ГСП» (Excel), необязательно",
         mapping="файл сопоставления шапок с полями базы (JSON из мастера), необязательно", method="метод обработки для a и b (по умолчанию 4)",
         output="имя файла результата",
         cache="папка кэша чтения отчётов (по умолчанию ~/.pxg/append_cache по набору входных путей)",
         **append_mode.FLAGS)
-    src = параметры.clean_path(args.folder or параметры.ask("Папка с PDF-отчётами или ZIP"))
-    if not src or not (os.path.isdir(src) or os.path.isfile(src)):
-        print("❌ Папка или архив не найдены: %s" % src)
+    paths = [параметры.clean_path(path) for path in (args.files or args.folder or "").splitlines() if path.strip()]
+    if not paths:
+        path = параметры.clean_path(параметры.ask("Отчёт, папка с отчётами или ZIP"))
+        paths = [path] if path else []
+    delivery = {"auto": "", "flowline": IN_FLOWLINE, "atmosphere": IN_ATMOSPHERE}.get(args.delivery or "auto")
+    if delivery is None:
+        print("❌ Способ выпуска газа: допустимы auto, flowline и atmosphere")
         return 1
-    tmp = None
-    folder = src
-    if os.path.isfile(src):
-        if not src.lower().endswith(".zip"):
-            print("❌ Ожидалась папка или ZIP: %s" % src)
-            return 1
-        tmp = tempfile.TemporaryDirectory()
-        folder = pdf.unpack_zip(src, tmp.name)
-    files = pdf.find_reports(folder)
+    try:
+        with pdf.report_sources(paths) as (files, root):
+            return run(args, paths, files, root, delivery)
+    except (ValueError, OSError, pdf.zipfile.BadZipFile) as exc:
+        print("❌ %s" % exc)
+        return 1
+
+
+def run(args, paths, files, root, delivery):
     if not files:
-        print("⚠️ PDF-отчётов не найдено: %s" % src)
+        print("⚠️ Отчётов PDF, Markdown или JSON не найдено.")
         return 0
     db_path = параметры.ask_path("Прежняя база ГДИ для дозаписи (Enter — создать новую)", args.db if args.db is not None else "")
     groups_path = параметры.ask_path("Таблица «скважина → ГСП» (Enter — пропустить)", args.groups if args.groups is not None else "")
 
     print("Чтение отчётов: %d…" % len(files))
-    cache = append_mode.ParseCache(append_mode.cache_dir("gdi_pdf", [src], параметры.clean_path(args.cache or "")),
+    cache = append_mode.ParseCache(append_mode.cache_dir("gdi_pdf", paths, параметры.clean_path(args.cache or "")),
                                    SCHEMA_VERSION, PARSE_VERSION)
     try:       # самое долгое — чтение PDF: только новые и изменённые отчёты; остальное из кэша, итог тот же, что без кэша
         scans, plan = append_mode.run_cached(
-            cache, files, folder, lambda paths: list(map_jobs(pdf.scan_report, paths, 150.0)),
+            cache, files, root, lambda paths: list(map_jobs(pdf.scan_report, paths, 150.0)),
             rebuild=параметры.yes(args.rebuild), drop_missing=параметры.yes(args.drop_missing),
             plan_only=параметры.yes(args.plan_only), rows_of=lambda sc: len(sc.items), cacheable=lambda sc: not sc.error)
     except append_mode.AppendError as exc:
@@ -374,7 +384,11 @@ def main(argv=None):
         groups = {**load_group_map(db_path), **groups}
         print("📚 Прежняя база: %d строк" % len(old))
     start = int(pd.to_numeric(old["№ п/п"], errors="coerce").max() or 0) + 1 if old is not None and not old.empty else 1
-    new, bad, detail = build(studies, groups, start=start, taken=db_keys(old))
+    new, bad, detail = build(studies, groups, start=start, taken=db_keys(old), delivery=delivery)
+    if db_path:
+        with pd.ExcelFile(db_path) as book:
+            if "Режимы (подробно)" in book.sheet_names:
+                detail = pd.concat([pd.read_excel(book, sheet_name="Режимы (подробно)", dtype={"Скважина": str}), detail], ignore_index=True)
     if new.empty and old is None:
         print("⚠️ Ни одно исследование не удалось прочитать. Причины — в «Не распознано».")
     wide = pd.concat([old, new], ignore_index=True) if old is not None and not old.empty else new
@@ -382,12 +396,10 @@ def main(argv=None):
     out = (args.output or "").strip() or "БД_ГДИ_из_отчётов.xlsx"
     if not out.lower().endswith(".xlsx"):
         out += ".xlsx"
-    write(out, wide, bad, detail, summary(len(files), studies, new, bad, kept), templates)
+    append_mode.atomic_write(out, lambda path: write(path, wide, bad, detail, summary(len(files), studies, new, bad, kept), templates))
     print("✅ База ГДИ: %s (%d исследований добавлено, %d скважин)" % (out, int(new["№скв"].notna().sum()), new["№скв"].nunique()))
     if len(bad):
         print("⚠️ Замечаний: %d — смотрите лист «Не распознано» (пустые и спорные значения в «Лист1» выделены жёлтым)" % len(bad))
-    if tmp:
-        tmp.cleanup()
     return 0
 
 

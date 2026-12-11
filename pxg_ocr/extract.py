@@ -244,56 +244,35 @@ def _row(tb: List[List[str]], label: str) -> Optional[List[str]]:
 
 def extract_gdi(md: str, source: str = "") -> Sheets:
     t = flat(md)
-    tabs = html_tables(md)
-    info: Dict[str, str] = {}
-    for tb in tabs:
-        for r in tb:
-            if len(r) >= 2 and r[0] in ("Предприятие", "Скважина", "Метод исследования", "Внутренний диаметр НКТ", "Глубина спуска НКТ", "Дата и время начала исследования"):
-                info[r[0]] = r[1]
-    perf = []
-    for tb in tabs:
-        if tb and "кровля" in " ".join(tb[0]).lower():
-            for r in tb[2:]:
-                if len(r) >= 3 and num(r[1]) is not None:
-                    perf.append([source, info.get("Скважина", ""), r[0], num(r[1]), num(r[2])])
-    well = info.get("Скважина", "")
-    start = ru_date(info.get("Дата и время начала исследования", ""))
-    check = "печатная форма: числа OCR читает точно, выборочно сверить таблицу режимов"
-    sheets: Sheets = {"ГДИ_исследования": (["Файл", "Предприятие", "Скважина", "Дата начала", "Метод", "Внутр. диаметр НКТ, мм", "Глубина спуска НКТ, м", "Проверка"],
-                                          [[source, info.get("Предприятие", ""), well, start, info.get("Метод исследования", ""), num(info.get("Внутренний диаметр НКТ", "")),
-                                            num(info.get("Глубина спуска НКТ", "")), check]]),
-                      "ГДИ_перфорация": (["Файл", "Скважина", "№", "Кровля, м", "Подошва, м"], perf)}
-    # режимы: объединяем таблицу «Данные на режимах» (диаметр шайбы, Руст) и «Р(Q) на ИП»
-    shaiba = {}
-    ptr = {}
-    for tb in tabs:
-        h = _row(tb, "Параметр")
-        if h and any("Режим" in c for c in h):
-            nm = [i for i, c in enumerate(h) if "Режим" in c]
-            r1 = next((r for r in tb if r and r[0].lower().startswith("д") and len(r) > 2 and r[1] == "мм"), None)
-            r2 = _row(tb, "Ртруб.")
-            for k, i in enumerate(nm, 1):
-                shaiba[k] = num(r1[i]) if r1 and i < len(r1) else None
-                ptr[k] = num(r2[i]) if r2 and i < len(r2) else None
-    modes = []
-    for tb in tabs:
-        if tb and "название режима" in " ".join(tb[0]).lower():
-            for r in tb[2:]:
-                if len(r) >= 7 and re.match(r"(?:Режим|Статика)", r[1]):
-                    k = int(re.sub(r"\D", "", r[1]) or 0)
-                    modes.append([source, well, r[1], shaiba.get(k), ptr.get(k) if k else None, num(r[3]), num(r[4]), num(r[5]), num(r[6]), "да" if r[-1].strip().upper() in ("V", "✓", "ДА") else r[-1]])
-    sheets["ГДИ_режимы"] = (["Файл", "Скважина", "Режим", "Диаметр шайбы, мм", "Ртруб, кгс/см2", "Q, тыс.м3/сут", "Рман, кгс/см2", "Рман на ИП, кгс/см2", "dP, кгс/см2", "В расчёт"], modes)
-    res = {}
-    for tb in pipe_tables(md) + tabs:
-        for r in tb:
-            if len(r) >= 3 and re.search(r"Пластовое давление|фильтрац\. сопротивления a|фильтрац\. сопротивления b|Абсолютно свободный|^Свободный дебит", r[0]):
-                res[r[0]] = num(r[2])
-    key = lambda s: next((v for k, v in res.items() if re.search(s, k)), None)  # noqa: E731
+    from pxg_core import гдис_карта as mapping, гдис_pdf as report, ocr_mineru
+
+    scan = report.scan_pages(ocr_mineru.pages_from_markdown(md), source)
+    study = mapping.build_study(scan, mapping.suggest(scan))
+    values = {mapping.norm(i.label): i.values.get("", "") for i in scan.items if i.kind == "kv"}
+    start = study.started.strftime("%d.%m.%Y") if study.started else ""
+    check = "Данные OCR: сверить значения с оригиналом"
+    sheets: Sheets = {
+        "ГДИ_исследования": (["Файл", "Предприятие", "Скважина", "Дата начала", "Метод", "Внутр. диаметр НКТ, мм", "Глубина спуска НКТ, м", "Проверка"],
+                            [[source, study.enterprise, study.well, start, study.method_raw,
+                              num(values.get(mapping.norm("Внутренний диаметр НКТ"), "")),
+                              num(values.get(mapping.norm("Глубина спуска НКТ"), "")), check]]),
+        "ГДИ_перфорация": (["Файл", "Скважина", "№", "Кровля, м", "Подошва, м"],
+                          [[source, study.well, i, top, bottom] for i, (top, bottom) in enumerate(study.perforations, 1)]),
+    }
+    modes = [
+        [source, study.well, r.name, r.cells.get("dshb"), r.cells.get("p_tube"),
+         r.q if r.q is not None else r.cells.get("q_table"), r.cells.get("p_gauge"), r.p_ip, r.dp,
+         "да" if r.in_calc else "нет", r.cells.get("kru"), "Без отбора" if r.n > 0 and r.q == 0 else ""]
+        for r in study.regimes
+    ]
+    sheets["ГДИ_режимы"] = (["Файл", "Скважина", "Режим", "Диаметр шайбы, мм", "Ртруб, кгс/см2", "Q, тыс.м3/сут", "Рман, кгс/см2",
+                              "Рман на ИП, кгс/см2", "dP, кгс/см2", "В расчёт", "% КРУ", "Примечание"], modes)
     mth = re.search(r"Метод\s*(\d+)\s*[-–]\s*(.{3,40}?)\s+Результаты метода", t)
     verdict = re.search(r"Общая оценка качества\s+(?:[%\-]+\s+)?(Не определено|Хорошее|Удовлетворительное|Плохое|\w+)", t)
     sheets["ГДИ_результаты"] = (["Файл", "Скважина", "Метод обработки", "Рпл на ИП, кгс/см2", "a", "b", "Абс. своб. дебит, тыс.м3/сут", "Своб. дебит, тыс.м3/сут", "Оценка качества", "Проверка"],
-                                [[source, well, ("Метод %s %s" % mth.group(1, 2)) if mth else "", key("Пластовое"), key(r"сопротивления a"), key(r"сопротивления b"), key("Абсолютно"), key(r"^Свободный"),
-                                  verdict.group(1) if verdict else "", check]])
+                                [[source, study.well, ("Метод %s %s" % mth.group(1, 2)) if mth and mth.group(1) == study.method_title
+                                  else ("Метод " + study.method_title if study.method_title else ""),
+                                  study.p_res, study.a, study.b, study.q_aof, study.q_free, verdict.group(1) if verdict else "", check]])
     return sheets
 
 

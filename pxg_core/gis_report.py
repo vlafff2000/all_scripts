@@ -1815,7 +1815,7 @@ def parse_blocks(blocks: List[wt.Block], file: str, mapping: Optional[Dict[str, 
     return rep
 
 
-def pick_report_files(files: List[str]) -> Tuple[List[str], List[str]]:
+def pick_report_files(files: List[str], explicit=()) -> Tuple[List[str], List[str]]:
     """Один отчёт в Word и в PDF (одно имя в одной папке) читается один раз — Word надёжнее; PDF пропускается с пояснением.
 
     Вывод OCR (``*content_list.json``, ``*.ocr.md``) берётся как отдельный отчёт, если рядом нет Word/PDF с тем же именем (PDF сам найдёт свой вывод OCR)."""
@@ -1823,10 +1823,17 @@ def pick_report_files(files: List[str]) -> Tuple[List[str], List[str]]:
     have = {os.path.splitext(f)[0].lower() for f in files if f.lower().endswith((".doc", ".docx"))}
     pdfs = {os.path.splitext(f)[0].lower() for f in files if f.lower().endswith(".pdf")}
     keep, notes = [], []
+    explicit = {os.path.normcase(os.path.abspath(path)) for path in explicit}
+    ocr_files = {f for f in files if ocr_blocks.is_ocr_file(f, explicit=os.path.normcase(os.path.abspath(f)) in explicit)}
+    preferred = {}
+    for f in sorted(ocr_files):
+        stem = ocr_blocks.ocr_stem(f)
+        if stem not in preferred or ocr_blocks.ocr_priority(f) > ocr_blocks.ocr_priority(preferred[stem]):
+            preferred[stem] = f
     # вывод OCR из отдельной папки с тем же именем, что у PDF: читается он, а PDF (часто без таблиц в текстовом слое) — нет
     ocr_dirs: Dict[str, set] = {}   # имя → папки, где лежит вывод OCR («папка__имя»: так пакетный OCR различает одноимённые файлы)
     for f in files:
-        if f.lower().endswith((".json", ".md")) and ocr_blocks.is_ocr_file(f):
+        if f in ocr_files:
             ocr_dirs.setdefault(os.path.basename(ocr_blocks.ocr_stem(f)).split("__")[-1], set()).add(os.path.dirname(f))
     for f in files:
         low = f.lower()
@@ -1835,13 +1842,14 @@ def pick_report_files(files: List[str]) -> Tuple[List[str], List[str]]:
             notes.append("%s: есть вывод OCR с тем же именем — читается он, PDF пропускается" % os.path.basename(f))
             continue
         if low.endswith((".json", ".md")):
-            if not ocr_blocks.is_ocr_file(f):
+            if f not in ocr_files:
                 continue
             stem = ocr_blocks.ocr_stem(f)
             if stem in have or stem in pdfs:
                 notes.append("%s: вывод OCR относится к отчёту, который читается из своего файла (Word или PDF), отдельно не берётся" % os.path.basename(f))
                 continue
-            keep.append(f)
+            if preferred[stem] == f:
+                keep.append(f)
         elif low.endswith(".pdf") and os.path.splitext(f)[0].lower() in have:
             notes.append("%s: рядом есть Word-версия отчёта, PDF не читается (чтобы замеры не задвоились)" % os.path.basename(f))
         else:
@@ -2470,7 +2478,7 @@ TEMPLATING_FORMAT = "templating_db"
 def _en(frame: pd.DataFrame, names: Dict[str, str]) -> pd.DataFrame:
     out = frame.reindex(columns=list(names)).rename(columns=names)
     for c in out.columns:
-        if c == "date":
+        if c in ("date", "report_date"):
             out[c] = pd.to_datetime(out[c], errors="coerce")
     return out
 
@@ -2483,7 +2491,7 @@ def _write_pair(table: pd.DataFrame, out_dir: str, name: str) -> List[str]:
 
 
 SHEET_ORDER = ("Свод", "Замеры", "Интервалы", "Комплекс ГИС", "Доход шаблона", "Термобарика", "Пластовое давление", "Заполнение ствола", "ГВК", "Итоги пачек", "ГВК по датам",
-               "Выводы (текст)", "Техсостояние", "Толщина стенок", "Заголовки пачек", "Таблицы в отчётах", "Сверка", "Отчёты", "Проверка", "Строки БД")
+               "Выводы (текст)", "Техсостояние", "Толщина стенок", "Заголовки пачек", "Таблицы в отчётах", "Сверка", "Отчёты", "Проверка", "Строки БД", "Аннотации", "_шаблонировки")
 PERCENT = ("Кг", "Пористость", "Кг мин", "Кг макс", "Кг ср.взв", "Кг ср.взв (весь замер)")
 
 
@@ -2517,14 +2525,76 @@ def with_methods(obs: pd.DataFrame, complex_: pd.DataFrame) -> pd.DataFrame:
     return obs
 
 
-def export(reports: List[Report], out_dir: str, mapping: Optional[Dict[str, str]] = None, kg_min: float = 0.0, source: str = "") -> Tuple[List[str], Dict[str, pd.DataFrame]]:
-    """Книга «БД_ГИС_из_отчётов.xlsx», таблицы gis_*.csv/parquet (как «База ГИС»), отдельная БД шаблонировок и метаданные."""
+def _report_key(file, well, date):
+    from . import ocr_blocks
+
+    return ocr_blocks.ocr_stem(os.path.basename(str(file))), str(well), pd.Timestamp(date).date() if pd.notna(date) else None
+
+
+def _previous_book(path: str) -> Dict[str, pd.DataFrame]:
+    with pd.ExcelFile(path, engine="openpyxl") as book:
+        required = {"Свод", "Замеры", "Строки БД", "Отчёты"}
+        if not required.issubset(book.sheet_names):
+            raise ValueError("Выберите книгу «БД_ГИС_из_отчётов.xlsx» с листами «Свод», «Замеры», «Строки БД» и «Отчёты».")
+        tables = {name: pd.read_excel(book, sheet_name=name, dtype=object) for name in SHEET_ORDER if name in book.sheet_names}
+    for frame in tables.values():
+        for col in ("Скважина", "Лист"):
+            if col in frame:
+                frame[col] = frame[col].astype("string")
+    for name in ("Свод", "Строки БД"):
+        tables[name]["Пачка"] = tables[name]["Пачка"].fillna("")
+    # В прежних выгрузках эти таблицы были только в сопутствующих файлах.
+    folder = os.path.dirname(path)
+    for book_key, table in (("Аннотации", "gis_annotations"), ("_шаблонировки", "gis_templating")):
+        parquet = os.path.join(folder, table + ".parquet")
+        if book_key not in tables and os.path.isfile(parquet) and os.path.isfile(os.path.join(folder, "gis_report_meta.json")):
+            tables[book_key] = pd.read_parquet(parquet).rename(columns={en: ru for ru, en in EN[table].items()})
+    return tables
+
+
+def _append_frames(previous: Dict[str, pd.DataFrame], current: Dict[str, pd.DataFrame]) -> Dict[str, pd.DataFrame]:
+    # Номера замеров назначаются при разборе отчётов заново по каждой скважине.
+    old = previous["Замеры"]
+    last = pd.to_numeric(old["Замер"], errors="coerce").groupby(old["Скважина"]).max() if len(old) else pd.Series(dtype=float)
+    for name in ("Замеры", "Свод", "Строки БД"):
+        frame = current[name]
+        if len(frame):
+            frame["Замер"] = frame["Замер"] + frame["Скважина"].map(last).fillna(0).astype(int)
+    out = {}
+    for name, new in current.items():
+        old = previous.get(name)
+        if old is None or old.empty:
+            out[name] = new
+        elif new.empty:
+            out[name] = old
+        else:
+            out[name] = pd.concat([old, new], ignore_index=True)
+    titles = out["Заголовки пачек"]
+    if len(titles):
+        out["Заголовки пачек"] = titles.drop_duplicates("Заголовок в документе")
+    return out
+
+
+def export(reports: List[Report], out_dir: str, mapping: Optional[Dict[str, str]] = None, kg_min: float = 0.0,
+           source: str = "", previous: str = "") -> Tuple[List[str], Dict[str, pd.DataFrame]]:
+    """Выгрузка книги и таблиц Атласа, при необходимости с сохранением строк предыдущей книги."""
     import json
-    from . import gis_export
+    from . import append_mode, gis_export
     os.makedirs(out_dir, exist_ok=True)
+    prior = _previous_book(previous) if previous else None
+    if prior and not prior["Отчёты"].empty:
+        old_reports = prior["Отчёты"]
+        old_reports = old_reports[old_reports["Ошибка чтения"].astype("string").fillna("").eq("")]
+        known = {_report_key(f, w, d) for f, w, d in zip(old_reports["Файл"], old_reports["Скважина"], old_reports["Дата"])}
+        new_reports = [r for r in reports if _report_key(r.file, r.well, r.date) not in known]
+        if len(new_reports) < len(reports):
+            print("Пропущено отчётов, уже внесённых в БД ГИС: %d" % (len(reports) - len(new_reports)))
+        reports = new_reports
     frames, _results = build(reports, mapping, kg_min)
+    if prior:
+        frames = _append_frames(prior, frames)
     book = os.path.join(out_dir, "БД_ГИС_из_отчётов.xlsx")
-    _write_book(frames, book)
+    append_mode.atomic_write(book, lambda temp: _write_book(frames, temp))
     files = [book]
     atlas = gis_export.atlas_tables({"Замеры": frames["Замеры"], "Пачки": frames["Свод"], "Строки": frames["Строки БД"]})
     bottom = None
@@ -2538,7 +2608,7 @@ def export(reports: List[Report], out_dir: str, mapping: Optional[Dict[str, str]
              "gis_annotations": frames["Аннотации"], "gis_tech_state": frames["Техсостояние"], "gis_wall_thickness": frames["Толщина стенок"]}
     meta_path = os.path.join(out_dir, "gis_report_meta.json")
     meta = {"format": FORMAT_NAME, "version": FORMAT_VERSION, "created": dt.datetime.now().isoformat(timespec="seconds"), "source": source,
-            "reports": int(len(reports)), "wells": int(len({r.well for r in reports if r.well})), "tables": {}}
+            "reports": len(frames["Отчёты"]), "wells": frames["Отчёты"].get("Скважина", pd.Series(dtype=str)).nunique(), "tables": {}}
     for name, fr in extra.items():
         t = _en(fr, EN[name]) if len(fr.columns) else pd.DataFrame(columns=list(EN[name].values()))
         files += _write_pair(t, out_dir, name)

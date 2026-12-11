@@ -32,9 +32,28 @@ def ocr_stem(path: str) -> str:
     return base.lower()
 
 
-def is_ocr_file(path: str) -> bool:
-    """Файл вывода OCR, который берётся при просмотре папки: ``*content_list.json``, ``*.ocr.md``, ``full.md``. Любой иной json/md без явной просьбы не трогается."""
-    return bool(OCR_NAME.search(path))
+def ocr_priority(path: str) -> int:
+    return {".json": 2, ".md": 1}.get(os.path.splitext(path)[1].lower(), 0)
+
+
+def is_ocr_file(path: str, *, explicit: bool = False, report: str = "") -> bool:
+    """Распознанный файл либо результат OCR с произвольным именем, включая отдельно выбранный."""
+    suffix = os.path.splitext(path)[1].lower()
+    if suffix not in (".md", ".json"):
+        return False
+    if explicit or OCR_NAME.search(path):
+        return True
+    try:
+        with open(path, encoding="utf-8-sig") as file:
+            if suffix == ".md":
+                text = file.read().casefold()
+                return report.casefold() in text if report else bool(re.search(
+                    r"геофизическ|(?<!\w)гис(?!\w)", text))
+            data = _flatten(json.load(file))
+        return any(_table_html(block) or _block_text(block)
+                   for block, _ in data if block.get("type") in ("table", "text", "paragraph", "title", "header"))
+    except (OSError, ValueError):
+        return False
 
 
 # ------------------------------------------------------------------------------------------------ чистка текста
@@ -137,7 +156,7 @@ def table_from_pipes(lines: List[str], index: int = 0) -> Optional[wt.Table]:
         s = ln.strip()
         if re.fullmatch(r"\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?", s):
             continue
-        cells = [clean_text(x) for x in s.strip("|").split("|")]
+        cells = [clean_text(x) for x in s.removeprefix("|").removesuffix("|").split("|")]
         rows.append(wt.TRow([wt.Cell(t, i * COL, (i + 1) * COL) for i, t in enumerate(cells)]))
     return wt.Table(rows=rows, index=index) if rows else None
 
@@ -289,8 +308,8 @@ def blocks_from_markdown(text: str) -> Tuple[List[wt.Block], List[str]]:
 def find_for_pdf(pdf_path: str) -> str:
     """Вывод OCR рядом с PDF: ``<имя>.ocr.md``, ``<имя>_content_list.json``, ``<имя>/…content_list.json`` (как кладёт MinerU). Пустая строка, если нет."""
     base, _ext = os.path.splitext(pdf_path)
-    for cand in (base + "_content_list.json", base + ".content_list.json", base + ".ocr.md"):
-        if os.path.isfile(cand):
+    for cand in (base + "_content_list.json", base + ".content_list.json", base + ".json", base + ".ocr.md", base + ".md"):
+        if os.path.isfile(cand) and is_ocr_file(cand):
             return cand
     if os.path.isdir(base):
         for root, _d, files in os.walk(base):

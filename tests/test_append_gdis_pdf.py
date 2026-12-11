@@ -78,3 +78,36 @@ def test_plan_only_and_rebuild(tmp_path, fake_reports, capsys):
     assert fake_reports == [] and "без изменений 1" in capsys.readouterr().out
     assert _run(tmp_path / "w", reports, "--rebuild", "да") == 0
     assert fake_reports == ["a.txt"]
+
+
+def test_update_from_plain_ocr_md_and_json(tmp_path):
+    import json
+    from test_pxg_ocr_extract import GDI
+
+    md = tmp_path / "report.md"
+    md.write_text(GDI, encoding="utf-8")
+    initial = tmp_path / "initial.xlsx"
+    assert module.main(["--files", str(md), "--output", str(initial)]) == 0
+    source = tmp_path / "second.json"
+    import re
+    # Вложенный формат MinerU и произвольное имя.
+    parts = re.split(r"(<table>.*?</table>)", GDI.replace(">533<", ">534<"), flags=re.S)
+    blocks = []
+    for part in parts:
+        if part.startswith("<table>"):
+            blocks.append({"type": "table", "content": {"table_content": part}})
+        elif "|" not in part:
+            blocks.append({"type": "paragraph", "content": {"paragraph_content": [{"content": part}]}})
+    source.write_text(json.dumps({"pages": [blocks]}, ensure_ascii=False), encoding="utf-8")
+    updated = tmp_path / "updated.xlsx"
+    assert module.main(["--files", str(source), "--db", str(initial), "--output", str(updated)]) == 0
+    book = pd.read_excel(updated, sheet_name=None)
+    assert book["Лист1"]["№скв"].dropna().tolist() == [533, 534]
+    assert book["Режимы (подробно)"]["Скважина"].tolist() == [533, 533, 534, 534]
+    from schedule_pxg.gdi_adapt import selection
+
+    frame = selection.read_db(str(updated))
+    studies, _ = selection.build_studies(frame, selection.detect_columns(frame.columns), selection.Settings())
+    assert len(studies) == 1
+    assert studies[0].wname == "533"
+    assert list(studies[0].q) == [534780, 727440]

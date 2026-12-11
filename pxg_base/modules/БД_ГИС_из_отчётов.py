@@ -33,7 +33,7 @@ def _read_job(job):
 
 
 # версия правил разбора отчётов: увеличивать при любой правке gis_report.parse_*, иначе дополнение возьмёт старый разбор
-PARSE_VERSION = 1
+PARSE_VERSION = 2
 SCHEMA_VERSION = "gis_report-1"
 
 
@@ -48,7 +48,8 @@ def read_all(files, mapping, known=()):
 def main(argv=None):
     args = параметры.parse(
         "БД ГИС из отчётов", argv,
-        files="отчёты ГИС (.doc/.docx/.pdf, вывод OCR *_content_list.json / *.ocr.md), папки и архивы (ZIP, TAR, RAR), по одному пути в строке",
+        files="отчёты ГИС (.doc/.docx/.pdf/.json/.md), папки и архивы (ZIP, TAR, RAR), по одному пути в строке",
+        db="прежняя БД ГИС из отчётов (.xlsx), необязательно",
         mapping="файл сопоставления заголовков пачек (Excel/CSV, лист «Заголовки пачек» прежней выгрузки), необязательно",
         kg_min="порог Кг для hэф, доля единицы (0 — порог 25 %)",
         known="список известных скважин: БД конструкций (csv/Excel со столбцом well), необязательно",
@@ -65,7 +66,7 @@ def main(argv=None):
         if any(p.lower().endswith(".rar") for p in paths) or any(".rar" in n for n in notes):
             ok_rar, why = archives.rar_support()
             print(("ℹ️ RAR: " if ok_rar else "⚠️ RAR: ") + why)
-        files, same = gis_report.pick_report_files(files)
+        files, same = gis_report.pick_report_files(files, explicit=[path for path in paths if os.path.isfile(path)])
         for n in same:
             print("ℹ️ %s" % n)
         if not files:
@@ -82,7 +83,10 @@ def main(argv=None):
         cache = append_mode.ParseCache(
             append_mode.cache_dir("gis_reports", paths, параметры.clean_path(args.cache or "")), SCHEMA_VERSION, PARSE_VERSION,
             append_mode.context_key(sorted(mapping.items()) if mapping else [], sorted(map(str, known))))
-        root = os.path.dirname(files[0]) if len(files) == 1 else os.path.commonpath(files)
+        try:
+            root = os.path.commonpath([os.path.dirname(path) for path in files])
+        except ValueError:  # разные диски Windows
+            root = os.path.dirname(files[0])
         try:
             reports, plan = append_mode.run_cached(
                 cache, files, root, lambda paths: read_all(paths, mapping, known),
@@ -108,11 +112,17 @@ def main(argv=None):
             n = sum(1 for r in reports for i in r.issues if i["Код"] == code)
             if n:
                 print("⚠️ Отчётов %s: %d — лист «Проверка»" % (label, n))
-        # дубли замеров из разных отчётов
-        out, _frames = gis_report.export(good, os.getcwd(), mapping, kg_min, source="; ".join(paths))
+        if not good:
+            return 1
+        try:
+            out, _frames = gis_report.export(good, os.getcwd(), mapping, kg_min, source="; ".join(paths),
+                                             previous=параметры.clean_path(args.db or ""))
+        except (ValueError, OSError) as exc:
+            print("❌ Выгрузка БД ГИС: %s" % exc)
+            return 1
         for f in out:
             print("✅ %s" % os.path.basename(f))
-        return 0 if good else 1
+        return 0
     finally:
         tmp.cleanup()
 

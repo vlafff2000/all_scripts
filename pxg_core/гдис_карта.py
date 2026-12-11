@@ -57,6 +57,7 @@ class Study:
     q_aof: Optional[float] = None
     q_free: Optional[float] = None
     issues: List[Tuple[str, str]] = field(default_factory=list)   # (поле, причина)
+    group: Optional[int] = None
 
     def issue(self, field_name: str, text: str) -> None:
         self.issues.append((field_name, text))
@@ -162,7 +163,7 @@ TARGETS: Tuple[Target, ...] = (
     Target("well", "№скв", "study", "text", True, (eq("Скважина", "№скв", "Номер скважины", "Скв"),)),
     Target("date", "дата", "study", "date", True, (st("Дата и время начала", "Дата начала", "Дата исследования"),)),
     Target("method", "метод исслед.", "study", "text", False, (eq("Метод исследования"),), "ИД → «стац»"),
-    Target("sposob", "способ исслед.", "study", "text", False, (st("Способ исследования"), eq("ДИКТ")), "«ДИКТ» + число → «ДИКТ-50»"),
+    Target("sposob", "способ исслед.", "study", "text", False, (st("Способ исследования", "Способ выпуска газа"), eq("ДИКТ")), "«ДИКТ» + число → «ДИКТ-50»"),
     Target("p_res", "Рпл, на ИП", "study", "pressure", True, (st("Пластовое давление"),)),
     Target("a", "a", "study", "coef_a", True, (coef("a"),), "из раздела выбранного метода обработки"),
     Target("b", "b", "study", "coef_b", True, (coef("b"),), "из раздела выбранного метода обработки"),
@@ -171,10 +172,11 @@ TARGETS: Tuple[Target, ...] = (
     Target("dp", "DP", "regime", "pressure", False, (eq("dP"),), "если нет, считается Рпл − Рзаб"),
     Target("p_tube", "Руст. тр / Рст. тр", "regime", "pressure", False, (eq("Pтруб"),), "статика даёт Рст. тр"),
     Target("p_ann", "Руст. затр / Рст. затр", "regime", "pressure", False, (eq("Pзатруб"),), "статика даёт Рст. затр"),
+    Target("p_gauge", "Рман", "regime", "pressure", False, (eq("Pман"),), "давление манометра до приведения к ИП"),
     Target("tu", "Туст / Тст", "regime", "temp", False, (eq("Ту"),), "статика даёт Тст"),
     Target("in_calc", "режим вошёл в расчёт", "regime", "flag", False, (st("В расчёт"),), "пусто — режим не в расчёте"),
-    Target("kru", "% КРУ", "regime", "text", False, (eq("% КРУ", "КРУ", "Процент КРУ", "Доля КРУ"),), "если исследование в шлейф, а не в атмосферу"),
-    Target("dshb", "Dшб (для сверки)", "regime", "text", False, (eq("Dшб"),), "в базу не пишется, есть в «Режимах (подробно)»"),
+    Target("kru", "% КРУ", "regime", "text", False, (eq("% КРУ", "КРУ", "Процент КРУ", "Доля КРУ", "Раскрытие КРУ", "Открытие КРУ", "Процент раскрытия КРУ"),), "если исследование в шлейф, а не в атмосферу"),
+    Target("dshb", "Dшб (для сверки)", "regime", "text", False, (eq("Dшб", "Дшб", "Диаметр шайбы"),), "в базу не пишется, есть в «Режимах (подробно)»"),
     Target("q_table", "Дебит в таблице режимов (для сверки)", "regime", "flow", False, (eq("Дебит газа"), eq("Дебит")), "сверка с Qгаза"),
 )
 BY_KEY = {t.key: t for t in TARGETS}
@@ -356,6 +358,13 @@ def build_study(scan: Scan, mapping: Dict[str, Optional[dict]], template: str = 
         if it:
             setattr(study, attr, it.values.get("", ""))
 
+    for item in scan.items:
+        if item.kind == "kv" and norm(item.label) in (norm("Куст"), norm("ГСП")):
+            group = re.fullmatch(r"ГСП\s*[-–—]?\s*(\d+)", item.values.get("", ""), re.I)
+            if group:
+                study.group = int(group.group(1))
+                break
+
     def text_of(key: str) -> str:
         it = pick.get(key)
         return (it.values.get("", "") if it else "").strip()
@@ -451,7 +460,7 @@ def _validate(study: Study) -> None:
             study.issue(label, "дебит в таблице режимов (%g) и в таблице P(Q) (%g) расходятся: взят из P(Q)" % (t, r.q))
         if r.dp is not None and study.p_res is not None and r.p_ip is not None and abs((study.p_res - r.p_ip) - r.dp) > 0.05:
             study.issue(label, "dP в отчёте (%g) не равна Рпл − Рзаб (%g)" % (r.dp, study.p_res - r.p_ip))
-    qs = [r.q for r in modes if r.q is not None]
+    qs = [r.q for r in modes if r.q is not None and r.q > 0]
     if qs != sorted(qs):
         study.issue("режимы", "дебиты по режимам не возрастают: %s" % ", ".join("%g" % q for q in qs))
     tu = {r.cells.get("tu") for r in modes if r.cells.get("tu") is not None}

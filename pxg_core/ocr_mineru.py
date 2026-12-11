@@ -18,6 +18,17 @@ from typing import List, Optional
 HEADER_STUB = " "      # первая строка страницы в разборе считается колонтитулом; у OCR его нет — пустая заглушка
 
 
+def _cell_text(text: str) -> str:
+    # OCR нередко пишет единицы как формулы с латинскими m, cm.
+    text = re.sub(r"\\(?:mathrm|text)\s*\{([^{}]*)\}", r"\1", text)
+    text = re.sub(r"\^\s*\{([23])\}|\^([23])", lambda m: "²" if "2" in m.groups() else "³", text)
+    text = text.replace("$", "")
+    text = re.sub(r"(?<![а-яa-z])cm²", "см²", text, flags=re.I)
+    text = re.sub(r"(?<![а-яa-z])m³", "м³", text, flags=re.I)
+    text = re.sub(r"\s*/\s*", "/", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 class _Tables(HTMLParser):
     """HTML-таблица → прямоугольная сетка строк (colspan/rowspan раскрыты)."""
 
@@ -48,7 +59,7 @@ class _Tables(HTMLParser):
 
     def handle_endtag(self, tag):
         if tag in ("td", "th") and self._cell is not None and self._row is not None:
-            text = re.sub(r"\s+", " ", unescape("".join(self._cell))).strip()
+            text = _cell_text(unescape("".join(self._cell)))
             r = len(self.rows)
             while (r, len(self._row)) in self._pending:
                 self._row.append(self._pending.pop((r, len(self._row))))
@@ -75,7 +86,7 @@ def html_table(html: str) -> List[List[str]]:
     return [r + [""] * (width - len(r)) for r in p.rows]
 
 
-def grid_lines(rows: List[List[str]], gap: int = 3) -> List[str]:
+def grid_lines(rows: List[List[str]], gap: int = 10) -> List[str]:
     """Строки таблицы, выровненные по столбцам; в клетке не бывает двух пробелов подряд (иначе это разные клетки)."""
     if not rows:
         return []
@@ -95,7 +106,7 @@ def grid_lines(rows: List[List[str]], gap: int = 3) -> List[str]:
 def _md_rows(block: List[str]) -> List[List[str]]:
     rows = []
     for ln in block:
-        cells = [c.strip() for c in ln.strip().strip("|").split("|")]
+        cells = [_cell_text(c) for c in ln.strip().removeprefix("|").removesuffix("|").split("|")]
         if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c) and any(cells):
             continue
         rows.append(cells)
@@ -105,24 +116,25 @@ def _md_rows(block: List[str]) -> List[List[str]]:
 
 def pages_from_content_list(data) -> List[List[str]]:
     """content_list MinerU (список блоков с `page_idx`, `type` text/table/…) → страницы строк."""
-    if isinstance(data, dict):
-        data = data.get("content_list") or data.get("blocks") or []
+    from . import ocr_blocks
+
     pages: dict = {}
-    for b in data:
-        if not isinstance(b, dict):
-            continue
-        out = pages.setdefault(int(b.get("page_idx", 0) or 0), [])
-        kind = b.get("type", "")
+    for block, page in ocr_blocks._flatten(data):
+        kind = block.get("type")
         if kind == "table":
-            body = b.get("table_body") or b.get("html") or ""
-            out += [t for t in [*([b["table_caption"]] if isinstance(b.get("table_caption"), str) else
-                                  b.get("table_caption") or [])] if t]
-            out += grid_lines(html_table(body))
-        elif kind in ("text", "title", "header", "list"):
-            texts = b.get("list_items") if kind == "list" else [b.get("text", "")]
-            for t in texts or []:
-                out += [re.sub(r"\s{2,}", " ", ln).strip() for ln in str(t).split("\n") if ln.strip()]
-    return [[HEADER_STUB] + [ln for ln in pages[k] if ln.strip()] for k in sorted(pages)]
+            body = ocr_blocks._table_html(block)
+            if not body:
+                continue
+            out = pages.setdefault(page or 1, [])
+            caption = block.get("table_caption") or []
+            out.extend([caption] if isinstance(caption, str) else caption)
+            out.extend(grid_lines(html_table(body)))
+        elif kind in ("text", "paragraph", "title", "header", "list"):
+            texts = block.get("list_items") or [ocr_blocks._block_text(block)]
+            out = pages.setdefault(page or 1, [])
+            for item in texts:
+                out.extend(ln.strip() for ln in str(item).splitlines() if ln.strip())
+    return [[HEADER_STUB] + pages[k] for k in sorted(pages) if pages[k]]
 
 
 def pages_from_markdown(text: str) -> List[List[str]]:
@@ -156,11 +168,11 @@ def pages_from_markdown(text: str) -> List[List[str]]:
 
 def is_ocr_output(path: str) -> bool:
     low = path.lower()
-    return low.endswith("_content_list.json") or low.endswith(".md")
+    return low.endswith((".json", ".md"))
 
 
 def read_ocr_pages(path: str) -> List[List[str]]:
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8-sig") as f:
         if path.lower().endswith(".json"):
             return pages_from_content_list(json.load(f))
         return pages_from_markdown(f.read())
@@ -168,8 +180,10 @@ def read_ocr_pages(path: str) -> List[List[str]]:
 
 def sidecar(pdf_path: str) -> Optional[str]:
     """Готовый результат OCR рядом с PDF: `имя_content_list.json` или `имя.md` (приоритет у JSON)."""
+    from . import ocr_blocks
+
     base, _ = os.path.splitext(pdf_path)
-    for cand in (base + "_content_list.json", base + ".md"):
-        if os.path.isfile(cand):
+    for cand in (base + "_content_list.json", base + ".content_list.json", base + ".json", base + ".ocr.md", base + ".md"):
+        if os.path.isfile(cand) and ocr_blocks.is_ocr_file(cand, report="гидродинамическом исследовании"):
             return cand
     return None
