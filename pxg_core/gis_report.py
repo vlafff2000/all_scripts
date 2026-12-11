@@ -2541,6 +2541,8 @@ def _previous_book(path: str) -> Dict[str, pd.DataFrame]:
         for col in ("Скважина", "Лист"):
             if col in frame:
                 frame[col] = frame[col].astype("string")
+    for name in ("Свод", "Строки БД"):
+        tables[name]["Пачка"] = tables[name]["Пачка"].fillna("")
     # В прежних выгрузках эти таблицы были только в сопутствующих файлах.
     folder = os.path.dirname(path)
     for book_key, table in (("Аннотации", "gis_annotations"), ("_шаблонировки", "gis_templating")):

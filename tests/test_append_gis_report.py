@@ -93,8 +93,12 @@ def test_append_standalone_ocr_files_to_existing_gis_book(tmp_path):
     mod = _module()
     md = tmp_path / "survey_first.md"
     md.write_text(Path(DATA, "ocr_118_gatchina.md").read_text(encoding="utf-8"), encoding="utf-8")
+    mapping = tmp_path / "packs.csv"
+    mapping.write_text("Заголовок в документе;Пачка\n"
+                       "Первый песчаный пласт-коллектор гдовского горизонта (PR3gd);Верхняя пачка\n"
+                       "Второй песчаный пласт-коллектор гдовского горизонта (PR3gd);Нижняя пачка\n", encoding="utf-8")
     initial = tmp_path / "initial"
-    assert _run(mod, initial, md) == 0
+    assert _run(mod, initial, md, "--mapping", str(mapping)) == 0
     existing = initial / "БД_ГИС_из_отчётов.xlsx"
     book = load_workbook(existing)
     book["Отчёты"]["E2"] = "Ручная проверка"
@@ -108,7 +112,7 @@ def test_append_standalone_ocr_files_to_existing_gis_book(tmp_path):
     ]
     source.write_text(json.dumps(blocks, ensure_ascii=False), encoding="utf-8")
     out = tmp_path / "updated"
-    assert _run(mod, out, source, "--db", str(existing)) == 0
+    assert _run(mod, out, source, "--db", str(existing), "--mapping", str(mapping)) == 0
     updated = pd.read_excel(out / existing.name, sheet_name=None)
     assert updated["Отчёты"]["Файл"].tolist() == [md.name, source.name]
     assert updated["Отчёты"]["Дата (примечание)"].iloc[0] == "Ручная проверка"

@@ -42,7 +42,7 @@ HOW = {
 IN_FLOWLINE, IN_ATMOSPHERE = "в шлейф", "в атмосферу"
 
 
-def delivery_method(sposob, method_text, kru, dshb) -> Tuple[str, str]:
+def delivery_method(sposob, method_text, kru, dshb, fallback: str = "") -> Tuple[str, str]:
     """Метод исследования по способу вывода газа: в атмосферу (ДИКТ, диаметры шайбы) или в шлейф (% раскрытия КРУ).
 
     `kru` и `dshb` — значения по режимам. Возвращает (метод, замечание): без признаков или при двух сразу метод пуст,
@@ -56,6 +56,8 @@ def delivery_method(sposob, method_text, kru, dshb) -> Tuple[str, str]:
         return IN_ATMOSPHERE, ""
     if flowline:
         return IN_FLOWLINE, ""
+    if fallback:
+        return fallback, ""
     return "", "способ выпуска газа не указан: при необходимости выберите «в шлейф» или «в атмосферу»"
 
 
@@ -80,9 +82,7 @@ def rows_of_study(study: kart.Study, n: int, group, delivery: str = "") -> Tuple
         notes.append(("метод исслед.", "метод «%s» не сопоставлен с принятым в базе (ИД → «стац»): записан как есть"
                       % study.method_raw))
     flow_method, why = delivery_method(sposob, study.method_raw, [r.cells.get("kru") for r in study.modes],
-                                       [r.cells.get("dshb") for r in study.modes])
-    if delivery and not flow_method and not why.startswith("в отчёте есть признаки"):
-        flow_method, why = delivery, ""
+                                       [r.cells.get("dshb") for r in study.modes], fallback=delivery)
     if why:
         notes.append(("метод", why))
     modes = [r for r in study.modes if r.q is not None and r.q > 0]
