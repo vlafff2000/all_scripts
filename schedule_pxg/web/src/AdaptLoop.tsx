@@ -6,7 +6,7 @@ import { AdaptRequest, AdaptVerify, BatchState, adaptVerify, LoopInfo, LoopOpts,
 
 const fmt = (x: number | null | undefined, d = 2) => (x === null || x === undefined ? '—' : x.toLocaleString('ru-RU', { maximumFractionDigits: d }))
 const STATUS: Record<string, string> = { idle: 'не запущен', running: 'идёт', done: 'завершён', failed: 'ошибка', cancelled: 'остановлен' }
-const METRIC: Record<string, string> = { regimes: 'депрессия по режимам ГДИ', dp2: 'ΔP² (A и B)' }
+const METRIC: Record<string, string> = { regimes: 'депрессия по режимам ГДИ', dp2: 'ΔP² по замерам ГДИ' }
 
 /** Шаг 7 вкладки «Адаптация по ГДИ»: автоцикл по тестовому прогону модели (подбор → прогон tNavigator → чтение → порог). Решение за инженером. */
 export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest; wells: string[]; kit: string }) {
@@ -99,6 +99,20 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
         {mode === 'full' && <label><input disabled={running} type="checkbox" checked={!!o.manual_group}
           onChange={e => upd('manual_group', e.target.checked)} /> Вводить WPIMULT и DFAC между итерациями</label>}
       </div>
+      <div className="row">
+        <label>Цель адаптации <select disabled={running} value={o.target ?? 'points'}
+          onChange={e => upd('target', e.target.value as LoopOpts['target'])}>
+          <option value="points">Режимные точки ГДИ</option>
+          <option value="auto_curve">Точки или кривая A и B по отклонению</option>
+        </select></label>
+        {o.target === 'auto_curve' && <label>Порог перехода на кривую, %
+          <input disabled={running} type="number" min={0} step="any" value={o.curve_dev_pct ?? 5}
+            onChange={e => upd('curve_dev_pct', e.target.value as unknown as number)} />
+        </label>}
+      </div>
+      {o.target === 'auto_curve' && <p className="muted small">Первый прогон проверяет исходные режимы. Если хотя бы одна точка ΔP²
+        отличается от кривой ГДИ сильнее заданного порога, дальнейший подбор использует кривую этой скважины.
+        Порог качества адаптации задаётся отдельно.</p>}
       {mode !== 'dates' && <p className="muted small">Нужен календарь DATES и сохранённые шаги в outsol_ts_maps.meta. При частых датах задайте короткие режимы работы и отдыха в настройках прогона.</p>}
       <div className="row">
         <button className="primary" onClick={start} disabled={busy || running || missing.length > 0}>Запустить адаптацию</button>
@@ -160,7 +174,7 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
         <div className="row">
           <label>Порог, %<input style={{ width: 70 }} value={o.threshold_pct ?? ''} onChange={e => upd('threshold_pct', e.target.value as unknown as number)} /></label>
           <label>Повторов после базового прогона<input style={{ width: 70 }} value={o.max_iter ?? ''} onChange={e => upd('max_iter', e.target.value as unknown as number)} /></label>
-          <label>Мера<select value={o.metric} onChange={e => upd('metric', e.target.value as 'regimes' | 'dp2')}>
+          <label>Мера для режимных точек<select value={o.metric} onChange={e => upd('metric', e.target.value as 'regimes' | 'dp2')}>
             {Object.entries(METRIC).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
           {mode === 'dates' && <label>Одна дата (пусто — все)<input style={{ width: 130 }} value={o.date || ''} onChange={e => { upd('date', e.target.value); upd('batch', !e.target.value) }} placeholder="ГГГГ-ММ-ДД" /></label>}
           <label>Работа на режиме, мин <input type="number" min={1} step="any" value={o.work_min || 60} onChange={e => upd('work_min', Number(e.target.value))} /></label>
@@ -200,7 +214,7 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
         <p className="muted small">Все подобранные мульты одним блоком на выбранную дату: настройка действует весь период адаптации, а не только с даты своего ГДИ. Мульты итоговые от базовой модели, поэтому не накапливаются.</p>
       </>}
       <h3>Подтверждение по каждому исследованию ГДИ</h3>
-      <p className="muted small">По каждому исследованию: прогнано ли оно на модели, настроилась ли скважина (ошибка по режимам не выше порога) или нет, а если не прогонялось, то почему. Читается из файлов очереди, поэтому работает и во время расчёта.</p>
+      <p className="muted small">По каждому исследованию видно, был ли прогон и уложилась ли ошибка по выбранной цели в порог. Подтверждение доступно и во время расчёта.</p>
       <div className="row"><button disabled={busy} onClick={() => guard(async () => setVer(await adaptVerify(req())))}>Показать подтверждение</button>
         {ver?.xlsx && <span className="muted small">Книга Excel: {ver.xlsx}</span>}</div>
       {ver && <>
@@ -214,9 +228,11 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
         <Tables scope="adapt-regimes" tables={[tableOf('adapt-regimes', 'Давления и дебит по режимам', [['Скважина', 'text'], ['Дата ГДИ', 'text'], ['Режим', 'number', 0], ['Дебит, м³/сут', 'number', 1],
           ['Pпл ГДИ, бар', 'number', 2], ['Pзаб ГДИ, бар', 'number', 2], ['Депрессия ГДИ, бар', 'number', 2],
           ['Pпл модели до, бар', 'number', 2], ['Pзаб модели до, бар', 'number', 2], ['Депрессия модели до, бар', 'number', 2],
-          ['Pпл модели после, бар', 'number', 2], ['Pзаб модели после, бар', 'number', 2], ['Депрессия модели после, бар', 'number', 2], ['Отклонение после, %', 'number', 1]],
+          ['Pпл модели после, бар', 'number', 2], ['Pзаб модели после, бар', 'number', 2], ['Депрессия модели после, бар', 'number', 2],
+          ['Отклонение от замера, %', 'number', 1], ['Достигнутый дебит, м³/сут', 'number', 1],
+          ['ΔP² по кривой при дебите модели, бар²', 'number', 2], ['Отклонение ΔP² от кривой, %', 'number', 1]],
           ver.rows.flatMap(r => r.regimes.map((x, i) => [r.well, r.date, i + 1, x.q, x.p_res_gdi, x.bhp_gdi, x.dep_gdi, x.p_res_model_before, x.bhp_model_before, x.dep_model_before,
-            x.p_res_model, x.bhp_model, x.dep_model, x.err_pct])))]} />
+            x.p_res_model, x.bhp_model, x.dep_model, x.err_pct, x.q_model ?? null, x.dp2_curve ?? null, x.err_curve_pct ?? null])))]} />
       </>}
       {st && st.iterations.length > 0 && <AdaptDashboard st={st} well={well} setWell={setWell} write={write} busy={busy} />}
     </section>
