@@ -45,7 +45,7 @@ def _packs(atlas: AtlasData) -> Optional[pd.DataFrame]:
     df = _frame(atlas, "gis_packs")
     if df is None:
         return None
-    df["_s"] = [_season_key(str(s) if s == s else "", d) for s, d in zip(df.get("season", [""] * len(df)), df["_d"])]
+    df["_s"] = [_season_key(str(s).strip() if pd.notna(s) else "", d) for s, d in zip(df.get("season", [""] * len(df)), df["_d"])]
     iv = _frame(atlas, "gis_intervals")
     df["hikg"] = np.nan
     if iv is not None and {"pack", "hi_m", "kg"} <= set(iv.columns):
@@ -56,6 +56,16 @@ def _packs(atlas: AtlasData) -> Optional[pd.DataFrame]:
         df["hikg"] = [s.get((w, d, p), np.nan) for w, d, p in zip(df["_w"], df["_d"], df["pack"])]
     for c in METRICS:
         df[c] = pd.to_numeric(df[c], errors="coerce") if c in df else np.nan
+    # В части отчётов есть только глубина от устья. Не приравниваем её к а.о.
+    if "gvk_depth_m" in df and df.gvk_abs_m.isna().any():
+        depth = pd.to_numeric(df.gvk_depth_m, errors="coerce")
+        alt = pd.to_numeric(df.get("altitude_m", pd.Series(np.nan, index=df.index)), errors="coerce")
+        geo = atlas.frame("well_geo")
+        if geo is not None and {"well", "altitude"} <= set(geo):
+            by_well = pd.to_numeric(geo.altitude, errors="coerce").groupby(geo.well.map(_well)).last()
+            alt = df._w.map(by_well).fillna(alt)
+        df["gvk_abs_m"] = df.gvk_abs_m.fillna(alt - depth.where(depth > 0))
+    df["gvk_abs_m"] = df.gvk_abs_m.where(np.isfinite(df.gvk_abs_m))
     return df
 
 
@@ -69,7 +79,8 @@ def catalog(atlas: AtlasData) -> dict:
         seasons.append({"key": key, "wells": int(part["_w"].nunique()), "first": str(part["_d"].min().date())})
     seasons.sort(key=lambda s: s["first"])
     packs = [str(p) for p in df["pack"].dropna().unique() if str(p)]
-    return {"packs": packs, "seasons": [{k: v for k, v in s.items() if k != "first"} for s in seasons],
+    counts = df.dropna(subset=["gvk_abs_m"]).groupby(["_s", "pack"])["_w"].nunique()
+    return {"packs": packs, "contacts": [{"season": k, "pack": str(p), "count": int(n)} for (k, p), n in counts.items()], "seasons": [{k: v for k, v in s.items() if k != "first"} for s in seasons],
             "metrics": [{"key": k, "label": v} for k, v in METRICS.items()], "note": ""}
 
 
@@ -150,3 +161,34 @@ def model_values(shared: Optional[dict], pack: str, season: str) -> dict:
             "delta": {str(w): round(float(r["model"]) - float(r["fact"]), 2) for w, r in best.items()},
             "dates": {str(w): "замер %s → срез модели %s" % (r["date"], r.get("slice") or "") for w, r in best.items()},
             "info": info, "warnings": warn}
+
+
+def pressure_rows(atlas: AtlasData) -> pd.DataFrame:
+    """Рпл приведённое из «Пересчёта давлений», не устьевое и не на кровлю перфорации."""
+    df = _frame(atlas, "response")
+    if df is None or "pressure" not in df or "horizon" not in df:
+        return pd.DataFrame(columns=["_w", "_d", "horizon", "pressure"])
+    if atlas.excluded:
+        df = df[~(point_ids(df, "response") + ":pressure").isin(atlas.excluded)].copy()
+    df["pressure"] = pd.to_numeric(df["pressure"], errors="coerce")
+    df["horizon"] = df["horizon"].fillna("").astype(str).str.strip()
+    return df[df.pressure.gt(0) & np.isfinite(df.pressure) & df.horizon.ne("")]
+
+
+def pressure_catalog(df: pd.DataFrame) -> list:
+    return [{"name": h, "dates": [str(pd.Timestamp(d).date()) for d in sorted(part._d.unique())]}
+            for h, part in df.groupby("horizon")]
+
+
+def isobars(df: pd.DataFrame, horizon: str, day: str, window: int) -> dict:
+    """Один ближайший замер на скважину. При равном расстоянии предпочтение более раннему."""
+    target = pd.Timestamp(day)
+    if pd.isna(target) or target.tz is not None or not 0 <= window <= 31:
+        raise ValueError("Укажите дату и допуск от 0 до 31 суток.")
+    part = df[df.horizon.eq(horizon)].copy()
+    part["distance"] = (pd.to_datetime(part._d) - target.normalize()).abs().dt.days
+    part = part[part.distance <= window].sort_values(["distance", "_d"]).drop_duplicates("_w")
+    return {"values": dict(zip(part._w.astype(str), part.pressure)),
+            "dates": {str(w): str(d.date()) for w, d in zip(part._w, part._d)}, "options": {},
+            "title": f"Рпл · −670 м а.о. · кгс/см² · {horizon} · {day} ± {window} сут.",
+            "warnings": [] if len(part) else ["Нет приведённых давлений за выбранный период."]}

@@ -138,6 +138,17 @@ async def gis_catalog(request: Request):
     return JSONResponse(await run_in_threadpool(PROJECT.gis_catalog))
 
 
+async def isobars(request: Request):
+    if PROJECT.atlas is None:
+        return _err("Данные ещё не загружены из проекта Атласа.", 409)
+    q = request.query_params
+    try:
+        return JSONResponse(await run_in_threadpool(PROJECT.isobars, q.get("horizon", ""), q.get("day", ""),
+                                                    int(q.get("window", "0"))))
+    except ValueError as exc:
+        return _err(str(exc), 400)
+
+
 async def gis_values(request: Request):
     """Показатель пачки по скважинам за сезон (against — изменение к другому сезону; pins — «скважина:дата,…» закрепление замера)."""
     if PROJECT.atlas is None:
@@ -454,6 +465,7 @@ def build_app() -> Starlette:
         Route("/api/param", param),
         Route("/api/gis", gis_catalog),
         Route("/api/gis/values", gis_values),
+        Route("/api/gis/isobars", isobars),
         Route("/api/gdi", gdi_catalog),
         Route("/api/gdi/values", gdi_values),
         Route("/api/gis/model", gis_model),

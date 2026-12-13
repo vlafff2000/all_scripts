@@ -212,7 +212,7 @@ export interface Scope { mode: SeasonScope; keys: string[]; calcs: Map<string, S
 /** Раскраска карты: по умолчанию круги по расходу газа, остальные режимы красят скважины одной шкалой. */
 export type Paint = 'flow' | 'entry' | 'depth' | 'wf' | 'atlas' | 'model' | 'gis' | 'gdi' | 'ref'
 export const PAINTS: [Paint, string][] = [
-  ['flow', 'Расход газа'], ['entry', 'Ввод по дате'], ['depth', 'Глубина перфорации'], ['wf', 'Обводнённость'], ['atlas', 'Параметр Атласа'], ['model', 'Модели tNavigator'], ['gis', 'ГИС и ГВК'], ['gdi', 'ГДИ на опорную точку'], ['ref', 'Опорная сетка'],
+  ['flow', 'Расход газа'], ['entry', 'Ввод по дате'], ['depth', 'Глубина перфорации'], ['wf', 'Обводнённость'], ['atlas', 'Параметр Атласа'], ['model', 'Модели tNavigator'], ['gis', 'ГИС, ГВК и изобары'], ['gdi', 'ГДИ на опорную точку'], ['ref', 'Опорная сетка'],
 ]
 export const ATLAS_AGGS: [string, string][] = [['mean', 'среднее'], ['sum', 'сумма'], ['last', 'последнее'], ['count', 'число записей']]
 export interface PaintVal { v: number; label: string; tip: string }
@@ -420,21 +420,39 @@ export function contourSegments(z: ArrayLike<number>, nx: number, ny: number, x0
   }
   return out
 }
-export function contourLines(z: ArrayLike<number>, nx: number, ny: number, x0: number, y0: number, dx: number, dy: number, step: number, lo: number, hi: number): IsoResult['lines'] {
+export function contourLines(z: ArrayLike<number>, nx: number, ny: number, x0: number, y0: number, dx: number, dy: number, step: number, lo: number, hi: number, join = false): IsoResult['lines'] {
   const lines: IsoResult['lines'] = []
   const f = (v: number) => v.toFixed(1)
   if (!(step > 0)) return lines
   for (let L = Math.ceil(lo / step) * step; L <= hi + 1e-9; L += step) {
     const level = Math.round(L / step) * step
     let d = '', at: [number, number] | null = null
-    for (const [P, Q] of contourSegments(z, nx, ny, x0, y0, dx, dy, level)) { d += `M${f(P[0])} ${f(P[1])}L${f(Q[0])} ${f(Q[1])}`; at = at ?? [(P[0] + Q[0]) / 2, (P[1] + Q[1]) / 2] }
+    const segments = contourSegments(z, nx, ny, x0, y0, dx, dy, level)
+    // Непрерывная линия сохраняет шаг пунктира при масштабировании карты.
+    if (join) {
+      let longest = 0
+      for (const { pts } of chain(segments)) {
+        d += 'M' + pts.map(([x, y]) => f(x) + ' ' + f(y)).join('L')
+        if (pts.length > longest) { longest = pts.length; at = pts[Math.floor(longest / 2)] }
+      }
+    } else for (const [P, Q] of segments) { d += `M${f(P[0])} ${f(P[1])}L${f(Q[0])} ${f(Q[1])}`; at = at ?? [(P[0] + Q[0]) / 2, (P[1] + Q[1]) / 2] }
     if (d && at) lines.push({ level, d, at })
   }
   return lines
 }
-export function isolines(points: IsoPoint[], spacing: number, step: number, reach: number, n = 70): IsoResult {
+export function isolines(points: IsoPoint[], spacing: number, step: number, reach: number, n = 100, level?: number): IsoResult {
   const empty = (note: string): IsoResult => ({ lines: [], conf: [], step, note })
   if (points.length < 3) return empty('Для изолиний нужно не меньше трёх скважин со значением.')
+  // Радиус зависит от сети фактических опор, а не от плотности эксплуатационного фонда.
+  const distances = points.map(p => {
+    let nearest = Infinity
+    for (const q of points) {
+      const d = Math.hypot(p.x - q.x, p.y - q.y)
+      if (d > 0 && d < nearest) nearest = d
+    }
+    return nearest
+  }).filter(Number.isFinite).sort((a, b) => a - b)
+  spacing = distances[Math.floor(distances.length / 2)] ?? spacing
   const hull = hullOf(points.map(p => [p.x, p.y]))
   if (hull.length < 3) return empty('Скважины лежат на одной линии: изолинии не построить.')
   const xs = points.map(p => p.x), ys = points.map(p => p.y)
@@ -446,18 +464,30 @@ export function isolines(points: IsoPoint[], spacing: number, step: number, reac
     if (!inHull(hull, x, y)) continue
     let sw = 0, sv = 0, dm = Infinity
     for (const p of points) {
-      const d = Math.hypot(p.x - x, p.y - y)
-      if (d < dm) dm = d
-      if (d < 1e-9) { sw = 1; sv = p.v; break }
-      const w = 1 / (d * d); sw += w; sv += w * p.v
+      const d2 = (p.x - x) ** 2 + (p.y - y) ** 2
+      if (d2 < dm) dm = d2
+      if (d2 < 1e-18) { sw = 1; sv = p.v; break }
+      const w = 1 / d2; sw += w; sv += w * p.v
     }
+    dm = Math.sqrt(dm)
     if (dm > rad) continue
     z[j * n + i] = sv / sw; cf[j * n + i] = 1 - dm / rad
   }
   const vs = [...z].filter(Number.isFinite)
   if (!vs.length) return empty('Вокруг скважин нет клеток в радиусе доверия: увеличьте радиус.')
   const lo = Math.min(...vs), hi = Math.max(...vs)
-  const lines = contourLines(z, n, n, x0, y0, dx, dy, step, lo, hi)
+  if (level !== undefined) {
+    const range = points.map(p => p.v)
+    const min = Math.min(...range), max = Math.max(...range)
+    const lines = min < level && max > level ? contourLines(z, n, n, x0, y0, dx, dy, 1, level, level, true) : []
+    const reason = min >= level || max <= level
+      ? 'Нет замеров по обе стороны отметки.'
+      : 'Нет пересечения в области интерполяции. Проверьте радиус доверия.'
+    return { lines, conf: [], step, note: `${points.length} скв., ГВК ${fmt1(min)}…${fmt1(max)} м а.о. ${lines.length ? '' : reason}` }
+  }
+  if (hi - lo < 1e-10) return empty('Все значения одинаковы. Различимых изолиний нет.')
+  if ((hi - lo) / step > 300) return empty('Более 300 уровней. Увеличьте шаг изолиний.')
+  const lines = contourLines(z, n, n, x0, y0, dx, dy, step, lo, hi, true)
   const f = (v: number) => v.toFixed(1)
   // уверенность тремя ступенями: чем дальше от скважин, тем прозрачнее заливка
   const conf: IsoResult['conf'] = [{ d: '', a: 0.16 }, { d: '', a: 0.09 }, { d: '', a: 0.04 }]

@@ -123,3 +123,34 @@ def test_gwc_share_roundtrip(tmp_path, monkeypatch):
     gwc_share.save("M1.EGRID", 0.01, shared()["rows"], False)
     got = gwc_share.load()
     assert got["model"] == "M1.EGRID" and got["wells_all"] is False and len(got["rows"]) == 5
+
+
+def test_contact_missing_absolute_uses_altitude_without_overwriting_report(tmp_path):
+    pk = packs().iloc[:3].copy()
+    pk["well"] = ["1", "2", "3"]
+    pk["gvk_abs_m"] = [None, -666., None]
+    pk["gvk_depth_m"] = [800., 780., 790.]
+    pk["altitude_m"] = [125., 130., None]
+    geo = pd.DataFrame({"well": ["1"], "altitude": [130.]})
+    root = write_project(tmp_path / "s", {"gis_packs": pk, "well_geo": geo})
+    db = atlas_source.AtlasData(root, "a" * 32)
+    assert gis_source.values(db, "нижняя", "gvk_abs_m", "осень 2022")["values"] == {"1": -670., "2": -666.}
+    assert gis_source.catalog(db)["contacts"] == [{"pack": "нижняя", "season": "осень 2022", "count": 2}]
+
+
+def test_pressure_slice_per_horizon_exclusions_and_nearest(tmp_path):
+    df = pd.DataFrame({"well": ["1", "1", "1", "2", "3", "4", "5"],
+                       "date": pd.to_datetime(["2026-01-0" + d for d in "1322222"]),
+                       "horizon": list("AABAAAA"), "pressure": [50., 52., 110., 51., 0., None, 60.]})
+    root = write_project(tmp_path / "s", {"response": df})
+    db = atlas_source.AtlasData(root, "a" * 32)
+    db.excluded = {atlas_source.point_ids(df, "response").iloc[-1] + ":pressure"}
+    rows = gis_source.pressure_rows(db)
+    assert gis_source.pressure_catalog(rows)[0]["dates"] == ["2026-01-01", "2026-01-02", "2026-01-03"]
+    assert gis_source.isobars(rows, "A", "2026-01-02", 0)["values"] == {"2": 51.}
+    r = gis_source.isobars(rows, "A", "2026-01-02", 1)
+    assert r["values"] == {"1": 50., "2": 51.}
+    assert r["dates"]["1"] == "2026-01-01"
+    assert not gis_source.isobars(rows, "B", "2026-02-02", 3)["values"]
+    with pytest.raises(ValueError):
+        gis_source.isobars(rows, "B", "2026-01-02", -1)

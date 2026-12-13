@@ -329,6 +329,10 @@ def test_api_flow(db, tmp_path, monkeypatch):
             break
         time.sleep(0.1)
     assert st["state"] == "ready" and st["gsps"] == ["ГСП 1", "ГСП 2"]
+    cat = c.get("/api/gis").json()
+    assert cat["xy"]["11"] == [100, 900] and cat["pressure"][0]["name"] == "Щигровский"
+    iso = c.get("/api/gis/isobars", params={"horizon": "Щигровский", "day": "2022-11-10"}).json()
+    assert iso["values"] == {"11": 97.3, "12": 97.5}
     assert st["gspMeta"]["ГСП 1"] == {"grid": True, "xy": True} and st["gspMeta"]["ГСП 2"]["grid"] is False
     g = c.get("/api/gsp", params={"name": "ГСП 1", "mode": "auto"}).json()
     assert g["layout"]["mode"] == "xy" and g["layout"]["wells"]["11"] == {"x": 100.0, "y": 900.0, "src": "xy", "dir": "Северо-Запад"}

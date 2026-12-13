@@ -15,6 +15,8 @@ import SharesPage from './SharesPage'
 import WellsPage from './WellsPage'
 import WorkPage from './WorkPage'
 import { DataPage, PressurePage, TablePage, TrendsPage } from './Pages'
+import { getIsobars } from './api'
+import { slice670, pressureHorizon, pressureDay, pressureWindow } from './prefs'
 import { bubbleScale, gdiMode, gdiRef, gdiSeason, hideIdle, minValue, labelMode, paintMode, atlasParam, atlasAgg, atlasElement, gisPack, gisMetric, gisSeason, gisAgainst, gisPins, gisSource, gisGwc, gisGwcMode, gisGwcPar, gisGwcExcl, gisRoof, gisRoofModel, gisAllOn, gisAllModel, gisAllMulti, gisAllSpec, gisAllDate, gisAllMode, gisAllDepth, gisAllPreset, gisAllOutlier, gisAllExcl, gisRoofLayer, gisRoofStep, gisIso, gisObservers, gisGeophys, gisIsoStep, gisIsoReach, modelKeyword, modelAgg, fixedScale, inspectorOpen, tipMode, lastGsp, pickedSeasons, seasonScope, lastKind, posMode, sectors, showShare, showWater, sidebarCollapsed, theme, usePref, type Theme } from './prefs'
 import Timeline from './Timeline'
 import { WellFilter, useWellFilter } from '../../../pxg_core/web-ui/WellFilter'
@@ -188,28 +190,39 @@ export default function App() {
     if (!ready) return
     getGis().then(r => { setGisCat(r); setGisErr('') }).catch(e => { setGisCat(null); setGisErr('База ГИС не прочитана: ' + String(e.message || e)); reportIssue('ГИС: каталог', String(e.message || e)) })
   }, [ready])
-  // выбор по умолчанию — подсказка: пачка с наибольшим числом замеров не определяется, берём первую и последний сезон; инженер меняет вручную
   useEffect(() => {
     if (!ready || paint !== 'gis') return
     let live = true
     getObservers().then(r => live && setObs(r)).catch(() => live && setObs(null))
     return () => { live = false }
   }, [ready, paint])
-  const gisPackUse = gisCat?.packs.includes(gPack) ? gPack : gisCat?.packs[0] ?? ''
-  const gisSeasonUse = gisCat?.seasons.some(s => s.key === gSeason) ? gSeason : gisCat?.seasons[gisCat.seasons.length - 1]?.key ?? ''
-  const gisAgainstUse = gisCat?.seasons.some(s => s.key === gAgainst) && gAgainst !== gisSeasonUse ? gAgainst : ''
-  useEffect(() => {
-    if (!ready || paint !== 'gis' || !gisPackUse || !gisSeasonUse) { setGisVals(null); return }
-    let live = true
-    getGisValues(gisPackUse, gMetric, gisSeasonUse, gisAgainstUse, gisAgainstUse ? {} : gPins).then(r => { if (live) { setGisVals(r); setGisErr('') } }).catch(e => { if (live) { setGisVals(null); setGisErr('Значения ГИС и ГВК не получены: ' + String(e.message || e)); reportIssue('ГИС: значения', String(e.message || e)) } })
-    return () => { live = false }
-  }, [ready, paint, gisPackUse, gMetric, gisSeasonUse, gisAgainstUse, gPins])
-  const gwcOn = usePref(gisGwc), gwcMode = usePref(gisGwcMode), gwcPar = usePref(gisGwcPar), gwcExclRaw = usePref(gisGwcExcl)
   const gSource = usePref(gisSource)
+  const slice = usePref(slice670)
+  const pressure = gSource === 'fact' && gMetric === 'pressure670'
+  const horizon = usePref(pressureHorizon), day = usePref(pressureDay), windowDays = usePref(pressureWindow)
+  const series = gisCat?.pressure?.find(h => h.name === horizon) ?? gisCat?.pressure?.[0]
+  const contacts = gisCat?.contacts ?? []
+  const seasonKeys = gisCat?.seasons.map(s => s.key) ?? []
+  const latest = seasonKeys.filter(k => contacts.some(c => c.season === k)).at(-1)
+  const gisSeasonUse = pressure ? day || series?.dates.at(-1) || '' : seasonKeys.includes(gSeason) ? gSeason : latest ?? seasonKeys.at(-1) ?? ''
+  const best = contacts.filter(c => c.season === gisSeasonUse).sort((a, b) => b.count - a.count)[0]
+  const gisPackUse = pressure ? series?.name ?? '' : gisCat?.packs.includes(gPack) ? gPack : best?.pack ?? gisCat?.packs[0] ?? ''
+  const gisAgainstUse = pressure ? '' : seasonKeys.includes(gAgainst) && gAgainst !== gisSeasonUse ? gAgainst : ''
+  useEffect(() => {
+    if (!ready || paint !== 'gis' || gSource !== 'fact' || !gisPackUse || !gisSeasonUse) { setGisVals(null); return }
+    let live = true
+    setGisVals(null)
+    const request = pressure ? getIsobars(gisPackUse, gisSeasonUse, windowDays)
+      : getGisValues(gisPackUse, gMetric, gisSeasonUse, gisAgainstUse, gisAgainstUse ? {} : gPins)
+    request.then(r => { if (live) { setGisVals(r); setGisErr('') } }).catch(e => { if (live) { setGisVals(null); setGisErr('Значения ГИС и ГВК не получены: ' + String(e.message || e)); reportIssue('ГИС: значения', String(e.message || e)) } })
+    return () => { live = false }
+  }, [ready, paint, gisPackUse, gMetric, gisSeasonUse, gisAgainstUse, gPins, pressure, windowDays, gSource])
+  const gwcOn = usePref(gisGwc), gwcMode = usePref(gisGwcMode), gwcPar = usePref(gisGwcPar), gwcExclRaw = usePref(gisGwcExcl)
   const [gisMod, setGisMod] = useState<GisModel | null>(null)
   useEffect(() => {
     if (!ready || paint !== 'gis' || gSource === 'fact' || !gisPackUse || !gisSeasonUse) { setGisMod(null); return }
     let live = true
+    setGisMod(null)
     getGisModel(gisPackUse, gisSeasonUse).then(r => { if (live) { setGisMod(r); setGisModErr('') } }).catch(e => { if (live) { setGisMod(null); setGisModErr(String(e.message || e)); reportIssue('ГИС: ГВК модели', String(e.message || e)) } })
     return () => { live = false }
   }, [ready, paint, gSource, gisPackUse, gisSeasonUse])
@@ -307,15 +320,16 @@ export default function App() {
     return () => { live = false }
   }, [ready, paint, roofOn, roofPath, roofLayer])
   // ГВК по всем скважинам модели (выключено по умолчанию): точки считает сервер на шаге рестарта у даты (пусто — последний)
-  const awOn = usePref(gisAllOn), awModelPref = usePref(gisAllModel), awDatePref = usePref(gisAllDate), awMode = usePref(gisAllMode), awDepth = usePref(gisAllDepth)
+  const awOn = usePref(gisAllOn) && !pressure, awModelPref = usePref(gisAllModel), awDatePref = usePref(gisAllDate), awMode = usePref(gisAllMode), awDepth = usePref(gisAllDepth)
   const awPreset = usePref(gisAllPreset), awOutlier = usePref(gisAllOutlier), awExclRaw = usePref(gisAllExcl)
   const [awData, setAwData] = useState<GisModelWells | null>(null)
   const [awErr, setAwErr] = useState('')
-  const awModels = (modelView?.models ?? []).filter(m => m.files.includes('EGRID'))
+  const awModels = (modelView?.models ?? []).filter(m => m.files.includes('EGRID') && m.files.includes('UNRST'))
   const awModel = awModels.some(m => m.id === awModelPref) ? awModelPref : awModels[0]?.id ?? ''
   useEffect(() => {
     if (!ready || paint !== 'gis' || !awOn || !awModel) { setAwData(null); setAwErr(''); return }
     let live = true
+    setAwData(null)
     setAwErr('')
     getGisModelWells(awModel, awDatePref, awPreset).then(r => { if (live) setAwData(r) }).catch(e => { if (live) { setAwData(null); setAwErr(String(e.message || e)); reportIssue('ГВК по всем скважинам', String(e.message || e)) } })
     return () => { live = false }
@@ -460,8 +474,14 @@ export default function App() {
     return (
       <div className={'map-page' + (insp ? '' : ' no-insp')}>
         <div className="map-main">
-          <MapView ref={map} models={{ paint: modelData?.paint ?? null, picker: { view: modelView, keywords: modelKws, keyword: modelKw, agg: modelAggV, note: modelErr || modelData?.note || (pair.length ? '' : 'Отметьте модели, которые нужно показать на карте.'), onKeyword: k => modelKeyword.set(k), onAgg: v => modelAgg.set(v), onSelect: ids => selectModels(ids).then(setModelView).catch(e => setModelErr(String(e.message || e))), onFolders: fs => setModelFolders(fs).then(setModelView).catch(e => setModelErr(String(e.message || e))), onAddFolder: () => pickPath('folder', '').then(r => { if (r.path) setModelFolders([...(modelView?.folders ?? []), r.path]).then(setModelView) }).catch(e => setModelErr(String(e.message || e))) } }} gis={{ catalog: gisCat, pack: gisPackUse, metric: gMetric, season: gisSeasonUse, against: gisAgainstUse, pins: gPins, options: gisVals?.options ?? {}, dates: gisVals?.dates ?? {}, paint: gisData, iso: { on: isoOn, step: isoStep, reach: isoReach }, isoNote: '', obs: { on: obsOn, geoOn, data: obs, onToggle: v => gisObservers.set(v), onToggleGeo: v => gisGeophys.set(v) }, gwc: { on: gwcOn, mode: gwcMode, par: gwcPar, excl: parseExcl(gwcExclRaw) }, allWells: { on: awOn, model: awModel, models: awModels, date: awData?.date ?? awDatePref, dates: awData?.dates ?? [], mode: awMode, depth: awDepth, preset: awPreset, presets: awData?.presets ?? [], outlier: awOutlier, excl: parseExcl(awExclRaw), data: awData, err: awErr, multi: awMultiOn, spec: awSpecRaw, variants: awVars, variantsErr: awVarsErr, variantsBusy: awVarsBusy, fact: gSource === 'fact' && gMetric === 'gvk_abs_m' && !gisAgainstUse ? gisVals?.values ?? null : null }, roof: { on: roofOn, model: roofPath, layer: roofLayer, step: roofStep, models: (modelView?.models ?? []).filter(m => m.files.includes('EGRID')), note: roofErr || roofGrid?.note || (roofOn && !(modelView?.models ?? []).some(m => m.files.includes('EGRID')) ? 'Нет моделей с файлом сетки EGRID: добавьте папку с результатами tNavigator в режиме «Модели tNavigator».' : roofOn && !roofPath ? 'Выберите модель для кровли.' : ''), grid: roofRaster }, source: gSource, modelInfo: gisModErr ? 'ГВК модели не прочитан: ' + gisModErr : gisMod?.info ?? gisMod?.warnings[0] ?? '', error: gisErr,
-            onChange: p => { if (p.pack !== undefined) gisPack.set(p.pack); if (p.metric !== undefined) gisMetric.set(p.metric); if (p.season !== undefined) gisSeason.set(p.season); if (p.against !== undefined) gisAgainst.set(p.against); if (p.gwcOn !== undefined) gisGwc.set(p.gwcOn); if (p.gwcMode) gisGwcMode.set(p.gwcMode); if (p.gwcPar) gisGwcPar.set({ ...gwcPar, ...p.gwcPar }); if (p.gwcReset) gisGwcExcl.set(''); if (p.gwcToggle !== undefined) { const ex = parseExcl(gwcExclRaw); if (ex.has(p.gwcToggle)) ex.delete(p.gwcToggle); else ex.add(p.gwcToggle); gisGwcExcl.set([...ex].join(',')) } if (p.roofOn !== undefined) gisRoof.set(p.roofOn); if (p.roofModel !== undefined) gisRoofModel.set(p.roofModel); if (p.roofLayer !== undefined) gisRoofLayer.set(p.roofLayer); if (p.roofStep !== undefined) gisRoofStep.set(p.roofStep); if (p.source !== undefined) gisSource.set(p.source); if (p.iso !== undefined) gisIso.set(p.iso); if (p.isoStep !== undefined) gisIsoStep.set(p.isoStep); if (p.isoReach !== undefined) gisIsoReach.set(p.isoReach); if (p.awOn !== undefined) gisAllOn.set(p.awOn); if (p.awModel !== undefined) gisAllModel.set(p.awModel); if (p.awDate !== undefined) gisAllDate.set(p.awDate); if (p.awMode) gisAllMode.set(p.awMode); if (p.awDepth) gisAllDepth.set(p.awDepth); if (p.awPreset !== undefined) gisAllPreset.set(p.awPreset); if (p.awMulti !== undefined) gisAllMulti.set(p.awMulti); if (p.awSpec !== undefined) gisAllSpec.set(p.awSpec); if (p.awOutlier !== undefined) gisAllOutlier.set(p.awOutlier); if (p.awReset) gisAllExcl.set(''); if (p.awToggle !== undefined) { const ex = parseExcl(awExclRaw); if (ex.has(p.awToggle)) ex.delete(p.awToggle); else ex.add(p.awToggle); gisAllExcl.set([...ex].join(',')) } if (p.pins) gisPins.set(Object.entries(p.pins).map(([w, d]) => `${w}:${d}`).join(',')) } }} gdi={{ cat: gdiCat, mode: gdiModeV, ref: gdiRefV, season: gdiSeasonV, data: gdiVals, paint: gdiData, error: gdiErr, onChange: p => { if (p.mode) gdiMode.set(p.mode); if (p.ref !== undefined) gdiRef.set(p.ref); if (p.season !== undefined) gdiSeason.set(p.season) } }} atlas={{ items: atlasItems, pick: atlasPick, agg: atlasAggV, element: elementFor(atlasItems.find(i => i.table + '|' + i.column === atlasPick)?.elements, atlasElV), paint: atlasData, onPick: (p, ag, el) => { atlasParam.set(p); atlasAgg.set(ag); atlasElement.set(el) } }} g={g} calc={calc} kind={kind} season={season} a={a} b={b} selected={selected} onSelect={pick} group={group} onGroup={setGroup} onFilterWells={ws => setWfilter({ groups: [], wells: ws })} title={title} tipHost={insp && tmode === 'dock' ? tipDock : null} multi={multi}
+          <MapView ref={map} models={{ paint: modelData?.paint ?? null, picker: { view: modelView, keywords: modelKws, keyword: modelKw, agg: modelAggV, note: modelErr || modelData?.note || (pair.length ? '' : 'Отметьте модели, которые нужно показать на карте.'), onKeyword: k => modelKeyword.set(k), onAgg: v => modelAgg.set(v), onSelect: ids => selectModels(ids).then(setModelView).catch(e => setModelErr(String(e.message || e))), onFolders: fs => setModelFolders(fs).then(setModelView).catch(e => setModelErr(String(e.message || e))), onAddFolder: () => pickPath('folder', '').then(r => { if (r.path) setModelFolders([...(modelView?.folders ?? []), r.path]).then(setModelView) }).catch(e => setModelErr(String(e.message || e))) } }} gis={{ catalog: gisCat, slice, windowDays, pack: gisPackUse, metric: gMetric, season: gisSeasonUse, against: gisAgainstUse, pins: gPins, options: gisVals?.options ?? {}, dates: gisVals?.dates ?? {}, paint: gisData, iso: { on: isoOn, step: isoStep, reach: isoReach }, isoNote: '', obs: { on: obsOn, geoOn, data: obs, onToggle: v => gisObservers.set(v), onToggleGeo: v => gisGeophys.set(v) }, gwc: { on: gwcOn, mode: gwcMode, par: gwcPar, excl: parseExcl(gwcExclRaw) }, allWells: { on: awOn, model: awModel, models: awModels, date: awData?.date ?? awDatePref, dates: awData?.dates ?? [], mode: awMode, depth: awDepth, preset: awPreset, presets: awData?.presets ?? [], outlier: awOutlier, excl: parseExcl(awExclRaw), data: awData, err: awErr, multi: awMultiOn, spec: awSpecRaw, variants: awVars, variantsErr: awVarsErr, variantsBusy: awVarsBusy, fact: gSource === 'fact' && gMetric === 'gvk_abs_m' && !gisAgainstUse ? gisVals?.values ?? null : null }, roof: { on: roofOn, model: roofPath, layer: roofLayer, step: roofStep, models: (modelView?.models ?? []).filter(m => m.files.includes('EGRID')), note: roofErr || roofGrid?.note || (roofOn && !(modelView?.models ?? []).some(m => m.files.includes('EGRID')) ? 'Нет моделей с файлом сетки EGRID: добавьте папку с результатами tNavigator в режиме «Модели tNavigator».' : roofOn && !roofPath ? 'Выберите модель для кровли.' : ''), grid: roofRaster }, source: gSource, modelInfo: gisModErr ? 'ГВК модели не прочитан: ' + gisModErr : gisMod?.info ?? gisMod?.warnings[0] ?? '', error: gisErr || (gSource === 'fact' ? gisVals : gisMod)?.warnings.join(' '),
+            onChange: p => {
+              if (p.slice !== undefined) slice670.set(p.slice)
+              if (p.horizon !== undefined) pressureHorizon.set(p.horizon)
+              if (p.day !== undefined) pressureDay.set(p.day)
+              if (p.windowDays !== undefined) pressureWindow.set(p.windowDays)
+              if (p.metric === 'pressure670' || p.slice || p.awOn) gisIso.set(true)
+              if (p.pack !== undefined) gisPack.set(p.pack); if (p.metric !== undefined) gisMetric.set(p.metric); if (p.season !== undefined) gisSeason.set(p.season); if (p.against !== undefined) gisAgainst.set(p.against); if (p.gwcOn !== undefined) gisGwc.set(p.gwcOn); if (p.gwcMode) gisGwcMode.set(p.gwcMode); if (p.gwcPar) gisGwcPar.set({ ...gwcPar, ...p.gwcPar }); if (p.gwcReset) gisGwcExcl.set(''); if (p.gwcToggle !== undefined) { const ex = parseExcl(gwcExclRaw); if (ex.has(p.gwcToggle)) ex.delete(p.gwcToggle); else ex.add(p.gwcToggle); gisGwcExcl.set([...ex].join(',')) } if (p.roofOn !== undefined) gisRoof.set(p.roofOn); if (p.roofModel !== undefined) gisRoofModel.set(p.roofModel); if (p.roofLayer !== undefined) gisRoofLayer.set(p.roofLayer); if (p.roofStep !== undefined) gisRoofStep.set(p.roofStep); if (p.source !== undefined) gisSource.set(p.source); if (p.iso !== undefined) gisIso.set(p.iso); if (p.isoStep !== undefined) gisIsoStep.set(p.isoStep); if (p.isoReach !== undefined) gisIsoReach.set(p.isoReach); if (p.awOn !== undefined) gisAllOn.set(p.awOn); if (p.awModel !== undefined) gisAllModel.set(p.awModel); if (p.awDate !== undefined) gisAllDate.set(p.awDate); if (p.awMode) gisAllMode.set(p.awMode); if (p.awDepth) gisAllDepth.set(p.awDepth); if (p.awPreset !== undefined) gisAllPreset.set(p.awPreset); if (p.awMulti !== undefined) gisAllMulti.set(p.awMulti); if (p.awSpec !== undefined) gisAllSpec.set(p.awSpec); if (p.awOutlier !== undefined) gisAllOutlier.set(p.awOutlier); if (p.awReset) gisAllExcl.set(''); if (p.awToggle !== undefined) { const ex = parseExcl(awExclRaw); if (ex.has(p.awToggle)) ex.delete(p.awToggle); else ex.add(p.awToggle); gisAllExcl.set([...ex].join(',')) } if (p.pins) gisPins.set(Object.entries(p.pins).map(([w, d]) => `${w}:${d}`).join(',')) } }} gdi={{ cat: gdiCat, mode: gdiModeV, ref: gdiRefV, season: gdiSeasonV, data: gdiVals, paint: gdiData, error: gdiErr, onChange: p => { if (p.mode) gdiMode.set(p.mode); if (p.ref !== undefined) gdiRef.set(p.ref); if (p.season !== undefined) gdiSeason.set(p.season) } }} atlas={{ items: atlasItems, pick: atlasPick, agg: atlasAggV, element: elementFor(atlasItems.find(i => i.table + '|' + i.column === atlasPick)?.elements, atlasElV), paint: atlasData, onPick: (p, ag, el) => { atlasParam.set(p); atlasAgg.set(ag); atlasElement.set(el) } }} g={g} calc={calc} kind={kind} season={season} a={a} b={b} selected={selected} onSelect={pick} group={group} onGroup={setGroup} onFilterWells={ws => setWfilter({ groups: [], wells: ws })} title={title} tipHost={insp && tmode === 'dock' ? tipDock : null} multi={multi}
             options={{ sectors: sec, water, share, fixed, paint, scale: bscale, labels, hideIdle: idleOff, minValue: minV }}
             onOptions={o => { if (o.sectors) sectors.set(o.sectors); if (o.water !== undefined) showWater.set(o.water); if (o.share !== undefined) showShare.set(o.share); if (o.fixed !== undefined) fixedScale.set(o.fixed); if (o.paint) { paintMode.set(o.paint); if (o.paint === 'ref' && app && app.gsps.length > 1) lastGsp.set(ALL_GSP) }; if (o.scale !== undefined) bubbleScale.set(o.scale); if (o.labels) labelMode.set(o.labels); if (o.hideIdle !== undefined) hideIdle.set(o.hideIdle); if (o.minValue !== undefined) minValue.set(o.minValue) }} />
           <Timeline g={g} calc={calc} a={a} b={b} setWindow={setWindow} />

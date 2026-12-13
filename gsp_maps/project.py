@@ -443,7 +443,18 @@ class Project:
         return gdi_source.values(self.atlas, mode, ref, season)
 
     def gis_catalog(self) -> dict:
-        return gis_source.catalog(self.atlas) if self.atlas is not None else {"packs": [], "seasons": [], "metrics": [], "note": ""}
+        if self.atlas is None:
+            return {"packs": [], "seasons": [], "metrics": [], "note": ""}
+        result = gis_source.catalog(self.atlas)
+        result["pressure"] = gis_source.pressure_catalog(self._pressure_rows())
+        result["xy"] = {str(w): [x, y] for w, (x, y) in self.xy()[0].items() if np.isfinite([x, y]).all()}
+        return result
+
+    def _pressure_rows(self):
+        return self._memo(("isobars",), 0.0, lambda: gis_source.pressure_rows(self.atlas))
+
+    def isobars(self, horizon: str, day: str, window: int):
+        return gis_source.isobars(self._pressure_rows(), horizon, day, window)
 
     def gis_payload(self, pack: str, metric: str, season: str, against: str, pins: Dict[int, str]) -> dict:
         assert self.atlas is not None
