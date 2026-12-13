@@ -95,9 +95,15 @@ def all_wells(anchor: str, date: Optional[str] = None, criterion: Optional[Crite
     points: List[dict] = []
     for r in rows:
         zc: Dict[Tuple[int, int], float] = {}                       # колонна с газом -> глубина центра её первой ячейки вскрытия
+        edge_td = edge_lo = False
         for i, j, k in conn.get(r.well, []):
-            if (i, j) not in zc and column_gwc(m, q, thr_units, (i, j)) is not None:
+            if (i, j) in zc:
+                continue
+            contact = column_gwc(m, q, thr_units, (i, j))
+            if contact is not None:
                 zc[(i, j)] = m.centre((i, j, k))
+                edge_td |= contact.top_down.at_grid_edge
+                edge_lo |= contact.lowest.at_grid_edge
         if not zc or r.cell_top_down is None:
             continue
         xy = [m.column_xy(i, j, z) for (i, j), z in zc.items()]
@@ -106,7 +112,7 @@ def all_wells(anchor: str, date: Optional[str] = None, criterion: Optional[Crite
         points.append({"w": r.well, "n": well_number(r.well), "x": round(sum(p[0] for p in xy) / len(xy), 2), "y": round(sum(p[1] for p in xy) / len(xy), 2),
                        "td": round(r.cell_top_down, 2), "tdi": round(r.interp_top_down, 2),
                        "lo": round(r.cell_lowest, 2), "loi": round(r.interp_lowest, 2),
-                       "torn": bool(r.torn), "edge": bool(r.at_grid_edge), "cols": r.columns})
+                       "torn": bool(r.torn), "edge": bool(r.at_grid_edge), "edge_td": edge_td, "edge_lo": edge_lo, "cols": r.columns})
     used = {p["w"] for p in points}
     return {"dates": [d.date().isoformat() for _, d in dated], "date": st.date.date().isoformat(), "points": points,
             "no_gas": sorted(w for w in conn if conn[w] and w not in used), "sgr_source": info.get("sgr_source", ""),

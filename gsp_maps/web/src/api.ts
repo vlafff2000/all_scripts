@@ -133,7 +133,11 @@ export interface WorkData { wells: number[]; seasons: WorkSeason[]; months: numb
 export interface ParamItem { table: string; column: string; title: string; label: string; rows: number; perWell: boolean; elements?: { value: string; label: string }[] }
 export interface ParamValues { table: string; column: string; agg: string; element?: string; title: string; values: Record<string, number>; warnings: string[] }
 /** ГИС и ГВК из базы ГИС проекта Атласа: что есть (пачки, сезоны, показатели) и значения по скважинам (см. /api/gis). */
-export interface GisCatalog { packs: string[]; seasons: { key: string; wells: number }[]; metrics: { key: string; label: string }[]; note: string }
+export interface GisCatalog {
+  pressure: { name: string; dates: string[] }[]
+  xy: Record<string, [number, number]>
+  contacts?: { season: string; pack: string; count: number }[]
+  packs: string[]; seasons: { key: string; wells: number }[]; metrics: { key: string; label: string }[]; note: string }
 export interface GisValues { values: Record<string, number>; dates: Record<string, string>; options: Record<string, string[]>; title: string; warnings: string[] }
 /** ГВК модели и отклонение «модель − факт» из последнего сравнения в ГДМ. */
 export interface GisModel { model: Record<string, number>; delta: Record<string, number>; dates: Record<string, string>; info: string; warnings: string[] }
@@ -155,6 +159,8 @@ export interface ObserverWell { well: number; fund: 'observation' | 'geophysical
 export interface Observers { wells: ObserverWell[]; missing: ObserverWell[]; note: string }
 export const getObservers = () => call<Observers>('/api/observers')
 export const getGis = () => call<GisCatalog>('/api/gis')
+export const getIsobars = (horizon: string, day: string, window: string) =>
+  call<GisValues>('/api/gis/isobars?' + new URLSearchParams({ horizon, day, window }))
 export const getGisValues = (pack: string, metric: string, season: string, against: string, pins: Record<string, string>) =>
   call<GisValues>('/api/gis/values?' + new URLSearchParams({ pack, metric, season, against, pins: Object.entries(pins).map(([w, d]) => `${w}:${d}`).join(',') }))
 export const getParams = () => call<{ items: ParamItem[] }>('/api/params')

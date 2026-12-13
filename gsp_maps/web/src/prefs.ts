@@ -42,7 +42,7 @@ export const gisGwcPar = pref<{ sigma: number; power: number; smooth: number; re
   return { sigma: Math.max(n('sigma', 15), 0.1), power: Math.max(n('power', 2), 0.5), smooth: Math.max(n('smooth', 0.5), 0), reach: Math.max(n('reach', 3), 0.1) }
 })
 export const gisGwcExcl = pref<string>('gsp.gisGwcExcl', '', raw => String(raw || ''))
-export const gisIso = pref<boolean>('gsp.gisIso', false)
+export const gisIso = pref<boolean>('gsp.gisIso', true)
 export const gisIsoStep = pref<string>('gsp.gisIsoStep', '', raw => String(raw || ''))
 /** ГВК по всем скважинам модели (выключено по умолчанию): включено, модель, срез («» — последний шаг), способ и глубина,
  *  порог Sg, порог выброса (м от соседей), исключённые инженером скважины («12,GSP-3»). */
@@ -141,3 +141,8 @@ export const gdiSeason = pref<string>('gsp.gdiSeason', '', raw => String(raw || 
 export const labelFont = pref<string>('gsp.labelFont', '', raw => String(raw || ''))
 export const labelSize = pref<number>('gsp.labelSize', 1, raw => { const v = Number(raw); return v >= 0.5 && v <= 2.5 ? v : 1 })
 export const labelColor = pref<string>('gsp.labelColor', '', raw => (/^#[0-9a-f]{6}$/i.test(String(raw)) ? String(raw) : ''))
+
+export const slice670 = pref<boolean>('gsp.slice670', true)
+export const pressureHorizon = pref<string>('gsp.pressureHorizon', '')
+export const pressureDay = pref<string>('gsp.pressureDay', '')
+export const pressureWindow = pref<string>('gsp.pressureWindow', '0')
