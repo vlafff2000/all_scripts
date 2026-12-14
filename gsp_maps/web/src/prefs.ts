@@ -24,7 +24,7 @@ export const gisPins = pref<string>('gsp.gisPins', '', raw => String(raw || ''))
 /** Что показывать в режиме «ГИС и ГВК»: факт ГИС, ГВК модели из ГДМ или отклонение «модель − факт». */
 export const gisSource = pref<'fact' | 'model' | 'delta'>('gsp.gisSource', 'fact', raw => (raw === 'model' || raw === 'delta' ? raw : 'fact'))
 /** Кровля пласта из модели под изолиниями ГВК: включена ли, файл модели, номер слоя ячеек (0 — верхний активный), шаг изолиний. */
-export const gisRoof = pref<boolean>('gsp.gisRoof', false)
+export const gisRoof = pref<boolean>('gsp.gisRoof', true)
 export const gisRoofModel = pref<string>('gsp.gisRoofModel', '', raw => String(raw || ''))
 export const gisRoofLayer = pref<string>('gsp.gisRoofLayer', '1', raw => String(raw ?? '1'))
 export const gisRoofStep = pref<string>('gsp.gisRoofStep', '', raw => String(raw || ''))
@@ -33,7 +33,7 @@ export const gisObservers = pref<boolean>('gsp.gisObservers', true)
 /** Показывать ли геофизические скважины (ГИС без перфораций) в режиме «ГИС и ГВК». */
 export const gisGeophys = pref<boolean>('gsp.gisGeophys', true)
 /** Контур ГВК по кровле: включён ли и поверхность ГВК (плоскость по скважинам или по скважинам как есть). */
-export const gisGwc = pref<boolean>('gsp.gisGwc', false)
+export const gisGwc = pref<boolean>('gsp.gisGwc', true)
 export const gisGwcMode = pref<'unified' | 'plane' | 'idw'>('gsp.gisGwcMode', 'unified', raw => (raw === 'idw' || raw === 'plane' ? raw : 'unified'))
 /** Единый контур: σ (м, разность ГВК скважины с кровлью), степень близости, сглаживание (в средних расстояниях), радиус влияния (в них же),
  *  исключённые инженером скважины («12,GSP-3»). */
@@ -44,11 +44,10 @@ export const gisGwcPar = pref<{ sigma: number; power: number; smooth: number; re
 export const gisGwcExcl = pref<string>('gsp.gisGwcExcl', '', raw => String(raw || ''))
 export const gisIso = pref<boolean>('gsp.gisIso', true)
 export const gisIsoStep = pref<string>('gsp.gisIsoStep', '', raw => String(raw || ''))
-/** ГВК по всем скважинам модели (выключено по умолчанию): включено, модель, срез («» — последний шаг), способ и глубина,
+/** ГВК по всем скважинам модели (выключено по умолчанию): включено, модель, способ и глубина,
  *  порог Sg, порог выброса (м от соседей), исключённые инженером скважины («12,GSP-3»). */
 export const gisAllOn = pref<boolean>('gsp.gisAllOn', false)
 export const gisAllModel = pref<string>('gsp.gisAllModel', '', raw => String(raw || ''))
-export const gisAllDate = pref<string>('gsp.gisAllDate', '', raw => String(raw || ''))
 export const gisAllMode = pref<'td' | 'lo'>('gsp.gisAllMode', 'td', raw => (raw === 'lo' ? 'lo' : 'td'))
 export const gisAllDepth = pref<'cell' | 'interp'>('gsp.gisAllDepth', 'cell', raw => (raw === 'interp' ? 'interp' : 'cell'))
 export const gisAllPreset = pref<string>('gsp.gisAllPreset', 'sg_sgcr', raw => String(raw || 'sg_sgcr'))
@@ -142,7 +141,7 @@ export const labelFont = pref<string>('gsp.labelFont', '', raw => String(raw || 
 export const labelSize = pref<number>('gsp.labelSize', 1, raw => { const v = Number(raw); return v >= 0.5 && v <= 2.5 ? v : 1 })
 export const labelColor = pref<string>('gsp.labelColor', '', raw => (/^#[0-9a-f]{6}$/i.test(String(raw)) ? String(raw) : ''))
 
-export const slice670 = pref<boolean>('gsp.slice670', true)
+export const slice670 = pref<boolean>('gsp.slice670', false)
 export const pressureHorizon = pref<string>('gsp.pressureHorizon', '')
 export const pressureDay = pref<string>('gsp.pressureDay', '')
 export const pressureWindow = pref<string>('gsp.pressureWindow', '0')

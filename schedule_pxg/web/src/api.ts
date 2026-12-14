@@ -464,7 +464,7 @@ export interface LoopIter { k: number; label: string; mults: Record<string, Loop
 interface RestartStatus { gpu_note?: string; source_restart?: { step: number; date: string }; work_restart?: { step: number; date: string } }
 export interface LoopState extends RestartStatus {
   id: string; status: 'idle' | 'running' | 'done' | 'failed' | 'cancelled'; message: string; stop_reason: string; date: string; wells: string[]
-  iterations: LoopIter[]; thresholds: Record<string, number>; metric: string; skipped?: Record<string, string>; skipped_dates?: string[]
+  iterations: LoopIter[]; thresholds: Record<string, number>; metric: string; stopped?: Record<string, string>; skipped?: Record<string, string>; skipped_dates?: string[]
   job: { status: string; step: number; seconds: number; error: string; log_tail: string } | null
 }
 export interface LoopDefaults { model: string; exe: string; workdir: string; snapshots: string; free_gb: number | null; results_gb: number | null; work_exists: boolean }

@@ -102,6 +102,9 @@ def build(workdir: str, date_orig: Optional[Dict[str, str]] = None, expected: Op
                     row['reason'] = ('ΔP² по кривой A и B. ' + row['reason']).strip()
                 if w in skipped:
                     row['reason'] = (row['reason'] + '; ' if row['reason'] else '') + str(skipped[w])
+                stopped = (loop.get('stopped') or {}).get(w)
+                if stopped:
+                    row['reason'] = ' · '.join(filter(None, (row['reason'], stopped)))
                 row['tried'] = [{'k': it.get('k'), 'pi_mult': _num((it.get('mults') or {}).get(w, {}).get('inc')),
                                  'd': _num((it.get('mults') or {}).get(w, {}).get('d')), 'err_pct': _num(((it.get('wells') or {}).get(w) or {}).get('err'))}
                                 for it in loop.get('iterations', []) if (it.get('k') or 0) >= 1 and w in (it.get('mults') or {})]

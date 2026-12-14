@@ -293,6 +293,7 @@ class GroupedBatch(al.AutoBatch):
                         report['skipped'][g.wname] = str(exc)
                 active = {date: group for date, group in active.items() if group}
                 proposed, fixed = {}, {}
+                samples = {}
                 measured, tried, damping, observations, targets = {}, {}, {}, {}, {}
                 end = next((date for _, date in sorted(steps, key=lambda step: step[1]) if date > restart_date), None)
                 for k in range(self.st.max_iter + 1):
@@ -374,6 +375,15 @@ class GroupedBatch(al.AutoBatch):
                                 if not complete:
                                     report['skipped'][g.wname] = ' '.join(rate_notes) or 'Нет давления на всех режимах ГДИ.'
                                 continue
+                            if k and complete and err is not None and not self.manual:
+                                samples.setdefault(key, []).append((current, row))
+                                reason = al.stop_by_response(samples[key], self.st)
+                                if reason:
+                                    report.setdefault('stopped', {})[g.wname] = reason
+                                    winner = item['results'][g.wname]
+                                    if winner['k']:
+                                        fixed[key] = winner
+                                    continue
                             if k and complete and row['a_model'] is not None and row['b_model'] is not None and err is not None:
                                 if complete:
                                     observations.setdefault(key, []).append((current, row))
@@ -431,7 +441,7 @@ class GroupedBatch(al.AutoBatch):
                     report['status'] = 'done' if report['iterations'] else 'skipped'
                     item = items[date]
                     item['status'] = report['status']
-                    item['message'] = ' · '.join(f'{w}: {reason}' for w, reason in report['skipped'].items())
+                    item['message'] = ' · '.join(f'{w}: {reason}' for w, reason in {**report['skipped'], **report.get('stopped', {})}.items())
                     self._save_report(date, report)
             self._push(status='done', message='Групповые прогоны завершены')
         except al.Cancelled:

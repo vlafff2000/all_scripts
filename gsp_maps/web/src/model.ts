@@ -440,10 +440,7 @@ export function contourLines(z: ArrayLike<number>, nx: number, ny: number, x0: n
   }
   return lines
 }
-export function isolines(points: IsoPoint[], spacing: number, step: number, reach: number, n = 100, level?: number): IsoResult {
-  const empty = (note: string): IsoResult => ({ lines: [], conf: [], step, note })
-  if (points.length < 3) return empty('Для изолиний нужно не меньше трёх скважин со значением.')
-  // Радиус зависит от сети фактических опор, а не от плотности эксплуатационного фонда.
+function supportSpacing(points: IsoPoint[], fallback: number) {
   const distances = points.map(p => {
     let nearest = Infinity
     for (const q of points) {
@@ -452,7 +449,13 @@ export function isolines(points: IsoPoint[], spacing: number, step: number, reac
     }
     return nearest
   }).filter(Number.isFinite).sort((a, b) => a - b)
-  spacing = distances[Math.floor(distances.length / 2)] ?? spacing
+  return distances[Math.floor(distances.length / 2)] ?? fallback
+}
+export function isolines(points: IsoPoint[], spacing: number, step: number, reach: number, n = 100, level?: number): IsoResult {
+  const empty = (note: string): IsoResult => ({ lines: [], conf: [], step, note })
+  if (points.length < 3) return empty('Для изолиний нужно не меньше трёх скважин со значением.')
+  // Радиус зависит от сети фактических опор, а не от плотности эксплуатационного фонда.
+  spacing = supportSpacing(points, spacing)
   const hull = hullOf(points.map(p => [p.x, p.y]))
   if (hull.length < 3) return empty('Скважины лежат на одной линии: изолинии не построить.')
   const xs = points.map(p => p.x), ys = points.map(p => p.y)
@@ -543,12 +546,8 @@ export function gwcContour(wells: IsoPoint[], roof: RoofRaster, spacing: number,
   return { d: line[0].d, at: line[0].at, note: '', surface }
 }
 
-/** Единый контур ГВК залежи (как контуры газоносности на рис. 5.40 отчёта авторского надзора): гладкая поверхность ГВК по всем
- *  замерам, линия — там, где кровля пласта (растр модели) пересекает эту поверхность; внутри линии газ. Не кружки вокруг скважин.
- *  Вклад скважины в поверхность: 1/(d²+ε²)^(p/2) · exp(−(Δ/σ)²), где d — расстояние до точки, ε = сглаживание·среднее расстояние между
- *  скважинами, Δ — разность между кровлей в самой скважине и её ГВК (скважина с ГВК далеко от кровли у себя не на контуре и почти не
- *  влияет). Из контура остаются только линии не дальше `reach` средних расстояний от скважины с заметным вкладом (чтобы не рисовать
- *  пересечения на другой структуре, где замеров нет). Все параметры задаёт инженер, авто — подсказка. */
+/** Пересечение кровли с плавной поверхностью контакта. При редкой сети это
+ * экстраполяция по структуре, при одной опоре — изогипса на высоте её ГВК. */
 export interface GwcWell extends IsoPoint { w: string }
 export interface GwcParams { sigma: number; power: number; smooth: number; reach: number }
 export interface GwcShare { w: string; v: number; delta: number | null; share: number }
@@ -608,9 +607,20 @@ export function gwcUnified(wells: GwcWell[], roofRaw: RoofRaster, spacing: numbe
   const roof = fillRoofGaps(roofRaw)
   const none = (note: string): GwcUnified => ({ d: '', at: null, note, surface: '', shares: [], closed: 0, open: 0 })
   if (!wells.length) return none('Нет скважин с ГВК для контура (все исключены или нет значений).')
+  const diagonal = Math.hypot((roof.nx - 1) * roof.dx, (roof.ny - 1) * roof.dy)
+  const inside = wells.filter(w => w.x >= roof.x0 && w.x <= roof.x0 + (roof.nx - 1) * roof.dx
+    && w.y >= roof.y0 && w.y <= roof.y0 + (roof.ny - 1) * roof.dy)
+  if (!inside.length) return none('Ни одна опора не попала на сетку кровли. Проверьте XY и MAPAXES.')
+  const outside = wells.length - inside.length
+  wells = inside
+  spacing = Math.max(supportSpacing(wells, diagonal / 3), diagonal / 12, Math.hypot(roof.dx, roof.dy))
   const sigma = Math.max(par.sigma, 1e-6), eps2 = Math.pow(Math.max(par.smooth, 0) * spacing, 2) + 1e-12
-  // вес по близости ГВК скважины к кровле в ней; без кровли в точке скважины вес 1 (скважина помечается пустой разностью)
-  const fw = wells.map(w => { const rz = roofAt(roof, w.x, w.y); const delta = Number.isFinite(rz) ? rz - w.v : null; return { delta, f: Math.max(delta === null ? 1 : Math.exp(-Math.pow(delta / sigma, 2)), 1e-9) } })
+  // Большая газонасыщенная толщина не аннулирует замер. Сохраняем хотя бы четверть веса.
+  const fw = wells.map(w => {
+    const rz = roofAt(roof, w.x, w.y)
+    const delta = Number.isFinite(rz) ? rz - w.v : null
+    return { delta, f: delta === null ? 0.25 : 0.25 + 0.75 / (1 + (delta / sigma) ** 2) }
+  })
   const weights = (x: number, y: number): number[] => wells.map((w, i) => fw[i].f * Math.pow((x - w.x) ** 2 + (y - w.y) ** 2 + eps2, -par.power / 2))
   const surf = (x: number, y: number) => { const k = weights(x, y); let s = 0, t = 0; k.forEach((q, i) => { s += q; t += q * wells[i].v }); return t / s }
   const D = new Float64Array(roof.nx * roof.ny).fill(NaN)
@@ -618,10 +628,10 @@ export function gwcUnified(wells: GwcWell[], roofRaw: RoofRaster, spacing: numbe
     const r = roof.z[j * roof.nx + i]
     if (Number.isFinite(r)) D[j * roof.nx + i] = r - surf(roof.x0 + i * roof.dx, roof.y0 + j * roof.dy)
   }
-  const near = wells.filter((_, i) => fw[i].f > 0.05), rad = Math.max(par.reach * spacing, 1e-9)
+  const rad = Math.max(par.reach * spacing, 1e-9)
   const lines = chain(contourSegments(D, roof.nx, roof.ny, roof.x0, roof.y0, roof.dx, roof.dy, 0))
-    .filter(l => l.pts.length > 2 && l.pts.some(p => near.some(w => Math.hypot(w.x - p[0], w.y - p[1]) <= rad)))
-  const surface = `поверхность ГВК по ${wells.length} скв., вес по близости и по разности ГВК с кровлей (σ ${par.sigma} м, степень ${par.power}, сглаживание ${par.smooth})`
+    .filter(l => l.pts.length > 2 && l.pts.some(p => wells.some(w => Math.hypot(w.x - p[0], w.y - p[1]) <= rad)))
+  const surface = `Оценка по кровле, опор ${wells.length}, за сеткой ${outside}. Радиус отбора линий ${Math.round(rad)} м. ${wells.length === 1 ? 'По одной опоре проведена изогипса.' : 'Между опорами контакт интерполирован, за ними экстраполирован.'}`
   if (!lines.length) return { ...none('Кровля не пересекает поверхность ГВК рядом со скважинами: контур не построен (проверьте слой кровли, σ и радиус влияния).'), surface }
   // реальный вклад: средняя доля веса скважины вдоль построенного контура
   const acc = new Array(wells.length).fill(0); let n = 0
