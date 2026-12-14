@@ -67,3 +67,17 @@ def test_grid_bottom_is_not_a_confirmed_transition(tmp_path):
     _unrst(tmp_path / "M.UNRST", [sg], [PORV], with_wells=True)
     p = model_gwc.all_wells(anchor, None, _crit(0.3))["points"][0]
     assert p["edge_td"] is False and p["edge_lo"] is True
+
+
+def test_forecast_and_repeated_seqnum_do_not_replace_history(tmp_path):
+    import struct
+    anchor = _egrid(tmp_path / "M.EGRID")
+    path = tmp_path / "M.UNRST"
+    _unrst(path, [SG], [PORV], with_wells=True)
+    future = tmp_path / "future"
+    _unrst(future, [[0.] * len(SG)], [PORV], with_wells=True)
+    path.write_bytes(path.read_bytes() + future.read_bytes().replace(struct.pack(">i", 2026), struct.pack(">i", 2038)))
+    auto = model_gwc.all_wells(anchor, "2026-02-01", _crit(0.3))
+    assert auto["date"] == "2026-01-01" and auto["points"]
+    chosen = model_gwc.all_wells(anchor, "2038-01-01", _crit(0.3))
+    assert chosen["date"] == "2038-01-01" and not chosen["points"]

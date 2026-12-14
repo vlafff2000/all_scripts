@@ -25,7 +25,7 @@ from tnav_results.well_gwc import column_gwc, wells_gwc_over_time
 from .models import well_number
 from .roof import _model, pick_frame, to_map
 
-_dates_cache: "OrderedDict[Tuple[str, float], List[Tuple[int, dt.datetime]]]" = OrderedDict()
+_dates_cache: "OrderedDict[tuple, List[Tuple[int, dt.datetime]]]" = OrderedDict()
 _lock = threading.Lock()
 
 
@@ -44,13 +44,17 @@ def _sibling(anchor: str, ext: str) -> Optional[str]:
 
 
 def _dates(unrst: str) -> List[Tuple[int, dt.datetime]]:
-    """(номер шага, дата) всех шагов рестарта с датой. Только даты: шаги с блоками большие, их держать в памяти не нужно."""
-    key = (unrst, os.path.getmtime(unrst))
+    """(позиция, дата) шагов с кубом SGAS. Только даты: шаги с блоками большие, их держать в памяти не нужно."""
+    stat = os.stat(unrst)
+    key = (os.path.realpath(unrst), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
     with _lock:
         if key in _dates_cache:
             _dates_cache.move_to_end(key)
             return _dates_cache[key]
-    out = [(s.seqnum, s.date) for s in iter_restart_steps(unrst) if s.date is not None]
+    # После рестартов SEQNUM может повториться. Индексируем физические записи.
+    out = [(i, s.date) for i, s in enumerate(iter_restart_steps(unrst))
+           if s.date is not None and s.find("SGAS") is not None]
+    out.sort(key=lambda pair: pair[1])
     with _lock:
         _dates_cache[key] = out
         while len(_dates_cache) > 2:
@@ -60,7 +64,7 @@ def _dates(unrst: str) -> List[Tuple[int, dt.datetime]]:
 
 def all_wells(anchor: str, date: Optional[str] = None, criterion: Optional[Criterion] = None,
               wells_xy: Optional[Dict[int, Tuple[float, float]]] = None, frame: str = "auto") -> dict:
-    """ГВК всех скважин модели на шаге рестарта, ближайшем к `date` (ГГГГ-ММ-ДД; пусто — последний шаг).
+    """ГВК всех скважин модели на шаге рестарта, ближайшем к `date` (ГГГГ-ММ-ДД; пусто — последний непредстоящий шаг).
 
     criterion — критерий «газ» (tnav_results.gwc_criterion); без него — пресет ГВК по скважинам (Sg > SGCR).
     wells_xy, frame — как у кровли: x, y точек в системе COORD или, если у модели MAPAXES и скважины лежат в системе карты, в ней.
@@ -78,13 +82,13 @@ def all_wells(anchor: str, date: Optional[str] = None, criterion: Optional[Crite
         raise ValueError("В папке модели нет файла рестарта UNRST: ГВК по всем скважинам не считается")
     dated = _dates(unrst)
     if not dated:
-        raise ValueError("В рестарте нет шагов с датой")
-    if date:
-        target = dt.datetime.fromisoformat(date)
-        seq = min(dated, key=lambda p: abs((p[1] - target).total_seconds()))[0]
-    else:
-        seq = dated[-1][0]
-    st = next(s for s in iter_restart_steps(unrst) if s.seqnum == seq)
+        raise ValueError("В выбранном UNRST нет датированных шагов с кубом SGAS")
+    # Для суточного выбора берём последнюю запись дня. По умолчанию не уходим в прогноз.
+    days = {stamp.date(): i for i, stamp in dated}
+    target = dt.datetime.fromisoformat(date).date() if date else dt.date.today()
+    day = min(days, key=lambda d: abs((d - target).days)) if date else max(
+        (d for d in days if d <= target), default=min(days))
+    st = next(s for i, s in enumerate(iter_restart_steps(unrst)) if i == days[day])
     init = _sibling(anchor, ".INIT")
     crit = criterion or preset(DEFAULT_WELL_PRESET)
     prep = prepare(m, init, crit)
@@ -114,10 +118,15 @@ def all_wells(anchor: str, date: Optional[str] = None, criterion: Optional[Crite
                        "lo": round(r.cell_lowest, 2), "loi": round(r.interp_lowest, 2),
                        "torn": bool(r.torn), "edge": bool(r.at_grid_edge), "edge_td": edge_td, "edge_lo": edge_lo, "cols": r.columns})
     used = {p["w"] for p in points}
-    return {"dates": [d.date().isoformat() for _, d in dated], "date": st.date.date().isoformat(), "points": points,
+    note = ""
+    if not any(conn.values()):
+        note = "В срезе нет соединений скважин. Проверьте IWEL, ZWEL, ICON или выберите другой срез."
+    elif not points:
+        note = "В выбранном шаге нет скважин с газом в колоннах вскрытия."
+    return {"dates": [d.isoformat() for d in days], "date": st.date.date().isoformat(), "points": points,
             "no_gas": sorted(w for w in conn if conn[w] and w not in used), "sgr_source": info.get("sgr_source", ""),
             "criterion": formula(crit), "model": os.path.basename(anchor), "frame": frame_used,
-            "presets": [{"id": p["id"], "title": p["title"]} for p in PRESETS], "note": "" if points else "В выбранном шаге нет скважин с газом в колоннах вскрытия."}
+            "presets": [{"id": p["id"], "title": p["title"]} for p in PRESETS], "note": note}
 
 
 def all_wells_variants(anchor: str, date: Optional[str], items: List[Variant],

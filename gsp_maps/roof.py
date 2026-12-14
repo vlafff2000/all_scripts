@@ -18,7 +18,7 @@ import numpy as np
 from tnav_results.indicators import CellModel, load_model
 
 CACHE_SIZE = 2
-_cache: "OrderedDict[int, Tuple[CellModel, str]]" = OrderedDict()
+_cache: "OrderedDict[tuple, Tuple[CellModel, str]]" = OrderedDict()
 _lock = threading.Lock()
 
 
@@ -83,10 +83,10 @@ def egrid_of(anchor: str) -> str:
 
 
 def _model(anchor: str) -> Tuple[CellModel, str]:
-    """Сетка модели; структура всех моделей ГДМ одна, поэтому сетка читается один раз: модель с EGRID того же размера берёт уже
-    прочитанную сетку (размер файла — признак той же структуры; путь первой модели возвращается для пояснения на экране)."""
+    """Равные размеры EGRID не гарантируют одинаковые координаты или активные ячейки."""
     path = egrid_of(anchor)
-    key = os.path.getsize(path)
+    stat = os.stat(path)
+    key = (os.path.realpath(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
     with _lock:
         if key in _cache:
             _cache.move_to_end(key)
@@ -106,11 +106,9 @@ def roof_grid(anchor: str, layer: int, n: int = 110, wells_xy: Optional[Dict[int
     """Растр кровли слоя `layer` (с 1; 0 — верхняя активная ячейка колонны): {x0, y0, dx, dy, nx, ny, z (по строкам), layers, frame, note}.
 
     wells_xy — положения скважин в системе карты (по ним `pick_frame` решает, применять ли MAPAXES); frame — "auto", "map" или "coord"."""
-    m, source = _model(anchor)
+    m, _ = _model(anchor)
     used = pick_frame(m.grid, wells_xy, frame)
     to_xy = to_map(m.grid) if used == "map" else None
-    same = os.path.normcase(source) == os.path.normcase(egrid_of(anchor))
-    shared = "" if same else " Сетка уже прочитана из %s (тот же размер файла сетки)." % os.path.basename(source)
     nk = m.grid.nk
     if layer < 0 or layer > nk:
         raise ValueError("В модели %d слоёв: слой %d не существует" % (nk, layer))
@@ -125,7 +123,7 @@ def roof_grid(anchor: str, layer: int, n: int = 110, wells_xy: Optional[Dict[int
             x, y = to_xy(x, y)
         pts.append((x, y, -z))
     if not pts:
-        return {"x0": 0, "y0": 0, "dx": 1, "dy": 1, "nx": 0, "ny": 0, "z": [], "layers": nk, "frame": used, "note": "В слое %d нет активных ячеек.%s" % (layer, shared)}
+        return {"x0": 0, "y0": 0, "dx": 1, "dy": 1, "nx": 0, "ny": 0, "z": [], "layers": nk, "frame": used, "note": "В слое %d нет активных ячеек." % layer}
     xs, ys = [p[0] for p in pts], [p[1] for p in pts]
     x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
     nx = max(2, min(n, int(math.sqrt(len(pts) * (x1 - x0 + 1e-9) / (y1 - y0 + 1e-9)) * 1.2) + 1))
@@ -144,4 +142,4 @@ def roof_grid(anchor: str, layer: int, n: int = 110, wells_xy: Optional[Dict[int
     else:
         axes = " В модели задан MAPAXES (поворот и сдвиг карты): не применён, координаты — в системе COORD (скважины лежат в сетке и так)."
     return {"x0": x0, "y0": y0, "dx": dx, "dy": dy, "nx": nx, "ny": ny, "z": z, "layers": nk, "mapaxes": bool(m.grid.mapaxes), "frame": used,
-            "note": "Кровля: верх ячеек слоя %s, колонн %d, растр %d×%d (среднее по клеткам растра).%s%s" % (layer or "«верхняя активная»", len(pts), nx, ny, shared, axes)}
+            "note": "Кровля: верх ячеек слоя %s, колонн %d, растр %d×%d (среднее по клеткам растра).%s" % (layer or "«верхняя активная»", len(pts), nx, ny, axes)}

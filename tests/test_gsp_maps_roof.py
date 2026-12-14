@@ -22,7 +22,7 @@ def test_roof_layer_out_of_range_is_a_clear_error(tmp_path):
         roof.roof_grid(str(tmp_path / "нет.SMSPEC"), 1)
 
 
-def test_same_size_grid_is_read_once_for_all_models(tmp_path):
+def test_same_size_grids_are_cached_by_file(tmp_path):
     from unittest import mock
     (tmp_path / "a").mkdir(); (tmp_path / "b").mkdir()
     _egrid(tmp_path / "a" / "A.EGRID"); _egrid(tmp_path / "b" / "B.EGRID")
@@ -30,7 +30,8 @@ def test_same_size_grid_is_read_once_for_all_models(tmp_path):
     with mock.patch.object(roof, "load_model", wraps=roof.load_model) as load:
         first = roof.roof_grid(str(tmp_path / "a" / "A.EGRID"), 1)
         second = roof.roof_grid(str(tmp_path / "b" / "B.EGRID"), 1)
-    assert load.call_count == 1 and first["z"] == second["z"] and "A.EGRID" in second["note"] and "A.EGRID" not in first["note"]
+        roof.roof_grid(str(tmp_path / "b" / "B.EGRID"), 1)
+    assert load.call_count == 2 and first["z"] == second["z"] and "A.EGRID" not in second["note"]
 
 
 def test_roof_endpoint_reports_every_failure_and_logs_traceback(tmp_path, caplog, monkeypatch):
