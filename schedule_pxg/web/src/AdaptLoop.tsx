@@ -82,7 +82,7 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
   return (
     <section className="card" id="adapt-model-run">
       <h2>Запуск адаптации на модели</h2>
-      <p className="lead">Программа рассчитывает копию модели по датам ГДИ и уточняет мульты до заданного числа итераций. Порог используется для оценки результата и не останавливает подбор; сохраняется лучшая проверенная итерация. Оригинал модели не меняется.</p>
+      <p className="lead">Автоподбор продолжается и ниже порога, пока улучшается результат. Остановка по скважине после двух изменений без отклика кривой и улучшения либо трёх уточнений без устойчивого снижения с выигрышем не более 1 % от лучшей ошибки. Сохраняется лучшая проверенная пара. При ручном вводе решение остаётся за инженером.</p>
       <ul className="small" style={{ margin: '4px 0 10px', paddingLeft: 18 }}>
         <li>Скважин в расчёте: <b>{wells.length}</b> (из шага 4)</li>
         <li>Модель: <b>{eff.model || 'не найдена'}</b>{!o.model && d?.model ? ' (определена в проекте)' : ''}</li>
@@ -173,7 +173,7 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
         </div>
         <div className="row">
           <label>Порог, %<input style={{ width: 70 }} value={o.threshold_pct ?? ''} onChange={e => upd('threshold_pct', e.target.value as unknown as number)} /></label>
-          <label>Повторов после базового прогона<input style={{ width: 70 }} value={o.max_iter ?? ''} onChange={e => upd('max_iter', e.target.value as unknown as number)} /></label>
+          <label>Максимум повторов после базового прогона<input style={{ width: 70 }} value={o.max_iter ?? ''} onChange={e => upd('max_iter', e.target.value as unknown as number)} /></label>
           <label>Мера для режимных точек<select value={o.metric} onChange={e => upd('metric', e.target.value as 'regimes' | 'dp2')}>
             {Object.entries(METRIC).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
           {mode === 'dates' && <label>Одна дата (пусто — все)<input style={{ width: 130 }} value={o.date || ''} onChange={e => { upd('date', e.target.value); upd('batch', !e.target.value) }} placeholder="ГГГГ-ММ-ДД" /></label>}
@@ -197,6 +197,7 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
       {st?.job && running && <p className="muted small">tNavigator: шаг {st.job.step || '…'}, {fmt(st.job.seconds, 0)} с</p>}
       {st?.skipped_dates && st.skipped_dates.length > 0 && <p className="muted small">Один цикл ведётся по одной дате ГДИ: скважины с другой датой ({st.skipped_dates.join(', ')}) пропущены; запустите цикл для их даты отдельно.</p>}
       {well && st?.iterations.at(-1)?.wells[well]?.phase_notes?.map((note, index) => <p key={index} className="muted small">{well} · {note}</p>)}
+      {st?.stopped && Object.entries(st.stopped).map(([w, r]) => <p key={w} className="muted small">Скв. {w} · {r}</p>)}
       {st?.skipped && Object.entries(st.skipped).map(([w, r]) => <p key={w} className="muted small">Скв. {w}: {r}</p>)}
 
       {bs && <>

@@ -38,14 +38,14 @@ class LoopSettings:
     well_threshold: Dict[str, float] = field(default_factory=dict)   # порог по скважине (инженер задаёт сам)
     max_iter: int = 3                           # лимит прогонов после базового: формула (1) и до двух доводок; больше не помогало (лучшей в 87 % случаев была формула)
     step_limit: float = 4.0                     # мульт за итерацию меняется не более чем в столько раз
-    min_gain_pct: float = 1.0                   # сохранено для старых настроек; остановка по застою не применяется
+    min_gain_pct: float = 1.0                   # минимальный относительный выигрыш по лучшей ошибке, %
     tune_d: bool = True                         # подбирать D-фактор (кривизну ΔP²) по коэффициенту B ГДИ, одновременно с мультом
-    stall_n_formula: int = 2                    # совместимость со старыми настройками
+    stall_n_formula: int = 2                    # число изменений без отклика кривой
     first_step: float = 1.5                     # доработка от формулы начинается с шага не более чем в столько раз (дальше, при успехе, вырастает до step_limit)
     bad_jump: float = 3.0                       # пробная пара хуже лучшей в столько раз и более: шаг дополнительно вдвое короче
-    stall_n: int = 3                            # совместимость со старыми настройками
+    stall_n: int = 3                            # число уточнений без заметного выигрыша
     noise_tol_pct: Optional[float] = None       # разброс точек хранится для диагностики; порог задаёт инженер
-    stall_stop: bool = False                    # совместимость со старыми настройками
+    stall_stop: bool = True                     # ранняя остановка по отклику и прогрессу
     metric: str = 'dp2'                         # 'dp2' (индикаторная кривая ΔP², по умолчанию) | 'regimes' (депрессия по режимам)
     step_days: int = 1
     work_min: float = 60.0                      # общая длительность работы одного режима, мин
@@ -265,6 +265,35 @@ def pair_key(pair):
     return format(pair['inc'], '.8g'), None if d is None else format(d, '.8e')
 
 
+def stop_by_response(samples, settings):
+    """Только проверенные пары одной скважины и даты. Порог приемки не является критерием остановки."""
+    if not settings.stall_stop or not samples:
+        return ''
+    errors = [row['err'] for _, row in samples]
+    if min(errors) <= 1e-8:
+        return 'Цель достигнута с численной точностью.'
+    n = settings.stall_n_formula
+    if n > 0 and len(samples) > n:
+        recent = samples[-n-1:]
+        metric = 'dep_model' if settings.metric == 'regimes' else 'dp2_model'
+        curves = [row.get(metric) or [] for _, row in recent]
+        if (len({pair_key(pair) for pair, _ in recent}) == n + 1 and curves[0]
+                and all(len(c) == len(curves[0]) and all(_f(v) is not None for v in c) for c in curves)):
+            # Сравниваем каждый режим с первой и последующими пробами, не среднюю ошибку.
+            peak = max((max(col) - min(col)) / max(max(map(abs, col)), 1e-12) for col in zip(*curves))
+            if peak <= 0.001 and min(errors[-n:]) >= min(errors[:-n]):
+                return f'После {n} изменений WPIMULT/DFAC отклик по режимам ≤ 0,1 %, улучшения нет. Проверьте ограничения скважины и ГДИ.'
+    n = settings.stall_n
+    if n > 0 and len(errors) > n:
+        before = min(errors[:-n])
+        # Небольшое, но устойчивое снижение ошибки при каждой пробе имеет смысл продолжать.
+        if all(a - b > max(1e-8, a * 1e-4) for a, b in zip(errors[-n-1:], errors[-n:])) and errors[-1] < before:
+            return ''
+        if before - min(errors) <= before * max(0, settings.min_gain_pct) / 100:
+            return f'За {n} уточнения лучшая ошибка не уменьшилась более чем на {max(0, settings.min_gain_pct):g} % относительно прежней.'
+    return ''
+
+
 def explore_pair(best, tried, bounds):
     """Новая небольшая проба рядом с лучшим результатом, если формула повторила уже испытанную пару."""
     (lo, hi), (dlo, dhi) = bounds
@@ -432,9 +461,9 @@ class AutoLoop:
         its: List[dict] = self.state['iterations']
         hist: Dict[str, List[tuple]] = {}
         done: set = set()
+        samples = {}
         best: Dict[str, dict] = {}                                   # лучшая пара по скважине: err, m, wr, pt (точка в hist)
         damp: Dict[str, float] = {}                                  # доверительный шаг: после неудачи вдвое меньше
-        bad: Dict[str, int] = {}                                     # подряд итераций без улучшения лучшей ошибки
         try:
             its.append(self._iteration(0, None, 'базовый (без мультов)'))
             self._push()
@@ -452,6 +481,8 @@ class AutoLoop:
                 it = self._iteration(k, mults, f'мульты, итерация {k}')
                 its.append(it)
                 for w, m in mults.items():
+                    if w in done:
+                        continue
                     wr = it['wells'][w]
                     if wr.get('phase_notes'):
                         self.state.setdefault('skipped', {})[w] = (self.state.get('skipped', {}).get(w, '') + ' Подбор остановлен: ' + ' '.join(wr['phase_notes'])).strip()
@@ -462,17 +493,21 @@ class AutoLoop:
                     if wr['err'] is not None:
                         if w not in best or wr['err'] < best[w]['err'] - 1e-9:
                             best[w] = {'err': wr['err'], 'm': dict(m), 'wr': wr, 'pt': hist[w][-1] if wr['e'] is not None else None, 'k': k}
-                            bad[w] = 0
                         else:
-                            bad[w] = bad.get(w, 0) + 1
                             damp[w] = damp.get(w, 1.0) * 0.5
                             if best[w]['err'] > 0 and wr['err'] >= self.st.bad_jump * best[w]['err']:
                                 damp[w] *= 0.5                                   # заведомо плохая проба: следующий шаг втрое осторожнее
                     if k >= 2 and w not in done and self._pinned(w, wr, hist.get(w, [])):
                         done.add(w)
+                    elif wr['err'] is not None and k < self.st.max_iter:
+                        samples.setdefault(w, []).append((m, wr))
+                        reason = stop_by_response(samples[w], self.st)
+                        if reason:
+                            self.state.setdefault('stopped', {})[w] = reason
+                            done.add(w)
                 self._push()
                 if all(w in done for w in mults):
-                    self._push(status='done', stop_reason='подбор остановлен из-за ограничений модели; см. причины по скважинам', message='готово')
+                    self._push(status='done', stop_reason='подбор завершён по отклику скважин' if self.state.get('stopped') else 'подбор остановлен из-за ограничений модели; см. причины по скважинам', message='готово')
                     break
                 if k == self.st.max_iter:
                     self._push(status='done', stop_reason='лимит итераций', message='достигнут лимит итераций')
@@ -630,11 +665,10 @@ class AutoBatch:
             return
         if old.get('target_config', {'target': 'points', 'metric': self.st.metric}) != self.state['target_config']:
             return
-        # Не пропускаем дату, которую прежняя версия завершила сразу по порогу:
-        # нужен базовый прогон и заданное число итераций с мультами.
+        # Короткий цикл учитываем только при явном завершении по отклику.
         done = {}
         for item in old.get('dates', []):
-            if item.get('status') != 'done' or item.get('runs', 0) < self.st.max_iter + 1:
+            if item.get('status') != 'done' or (item.get('runs', 0) < self.st.max_iter + 1 and not (self.st.stall_stop and item.get('adaptive_done'))):
                 continue
             results = item.get('results') or {}
             if not all(w in results and _f(results[w].get('err')) is not None
@@ -813,7 +847,8 @@ class AutoBatch:
                     item['status'] = 'queued'
                     raise Cancelled()
                 item['status'] = 'done' if st['status'] == 'done' else 'failed'
-                item['message'] = st.get('stop_reason', '')
+                item['adaptive_done'] = bool(st.get('stopped')) and all(g.wname in st['stopped'] for g in run_group)
+                item['message'] = ' · '.join([st.get('stop_reason', '')] + [f'{w}: {r}' for w, r in st.get('stopped', {}).items()])
                 self._push()
                 if item['status'] == 'failed' and st.get('no_mults'):
                     continue                                    # на дате нечего подбирать: помечена, очередь идёт дальше

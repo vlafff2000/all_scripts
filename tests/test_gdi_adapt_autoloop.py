@@ -110,8 +110,8 @@ class TestLoop(unittest.TestCase):
         lp = self.loop(threshold_pct=2.0, max_iter=8, metric='regimes')
         st = lp.run()
         self.assertEqual(st['status'], 'done', st)
-        self.assertEqual(st['stop_reason'], 'лимит итераций')
-        self.assertEqual(len(st['iterations']), 9)
+        self.assertTrue(st['stopped'])
+        self.assertLess(len(st['iterations']), 9)
         for w, m in TRUE_M.items():
             best = lp.best(w)
             self.assertAlmostEqual(best['mults'][w]['inc'], m, delta=0.05 * m)
@@ -122,7 +122,7 @@ class TestLoop(unittest.TestCase):
         self.assertAlmostEqual(lp.journal.total('W1'), TRUE_M['W1'], delta=0.15)                # журнал: лучший итог
         self.assertTrue(os.path.exists(os.path.join(self.tmp.name, 'work', 'loop.json')))
 
-    def test_bad_steps_go_back_to_best_pair_until_iteration_limit(self):
+    def test_bad_steps_return_to_best_then_stop(self):
         # Шаг после ухудшения считается от лучшей пары; старая настройка остановки по застою не сокращает подбор.
         orig = al.next_mult
         al.next_mult = lambda hist, limit, bounds: (math.log(1e-6), True)             # всегда тянет мульт в сторону худшей ошибки
@@ -131,8 +131,9 @@ class TestLoop(unittest.TestCase):
             st = lp.run()
         finally:
             al.next_mult = orig
-        self.assertEqual(st['stop_reason'], 'лимит итераций')
-        self.assertEqual(len(st['iterations']), 13)
+        self.assertIn('отклику', st['stop_reason'])
+        self.assertLess(len(st['iterations']), 13)
+        self.assertIn('W1', st['stopped'])
         best = min(it['wells']['W1']['err'] for it in st['iterations'] if it['k'] > 0)
         self.assertEqual(st['iterations'][1]['wells']['W1']['err'], best)                # лучшей остаётся стартовая пара по формуле
         mults = [it['mults']['W1']['inc'] for it in st['iterations'] if it['k'] > 0]
@@ -206,15 +207,16 @@ class TestLoop(unittest.TestCase):
         self.assertFalse(lp._pinned('W1', ok, [(0.0, 0.5), (2.0, 0.5)]))
 
     def test_formula_start_continues_after_failed_refinements_with_short_first_step(self):
-        # Первое уточнение ограничено, неудачные попытки не прекращают цикл.
+        # Первое уточнение ограничено, одна неудачная попытка не прекращает цикл.
         orig = al.next_mult
         al.next_mult = lambda hist, limit, bounds: (hist[-1][0] - math.log(limit), True)   # всегда шаг вниз на лимит: ошибка растёт
         try:
             st = self.loop(threshold_pct=0.001, max_iter=12, metric='regimes', stall_stop=True, min_gain_pct=-1e9).run()
         finally:
             al.next_mult = orig
-        self.assertEqual(st['stop_reason'], 'лимит итераций')
-        self.assertEqual(len(st['iterations']), 13)
+        self.assertIn('отклику', st['stop_reason'])
+        self.assertLess(len(st['iterations']), 13)
+        self.assertIn('W1', st['stopped'])
         m = [it['mults']['W1']['inc'] for it in st['iterations'] if it['k'] > 0]
         self.assertLessEqual(abs(math.log(m[1] / m[0])), math.log(1.5) + 1e-6)             # первая доработка от формулы короткая
 
@@ -288,8 +290,7 @@ class TestLoop(unittest.TestCase):
         self.assertEqual(st['status'], 'cancelled')
         self.assertEqual(len(lp.runner.calls), 1)
 
-    def test_loop_does_not_stop_on_stall_before_iteration_limit(self):
-        # «нет улучшения» больше не останавливает цикл раньше лимита: гоняем модель до порога или до max_iter
+    def test_stall_disabled_explicitly(self):
         st = self.loop(threshold_pct=0.0001, max_iter=5, stall_n=0, stall_n_formula=0).run()     # остановка по застою отключена явно
         self.assertGreaterEqual(len(st['iterations']), 4)
         self.assertNotEqual(st['stop_reason'], 'нет улучшения')
@@ -599,3 +600,14 @@ def test_response_correction_learns_cross_effects_from_model_runs():
     result = al.response_correction(base, row, history, settings, bounds)
     assert result['inc'] == pytest.approx(base['inc'] * math.exp(wanted[0]))
     assert result['d'] == pytest.approx(base['d'] * math.exp(wanted[1]))
+
+
+def test_response_stop_distinguishes_flat_curves_from_steady_small_gains():
+    def reason(errors, points):
+        history = [({'inc': 1.0, 'd': (i + 1) * 1e-5}, {'err': e, 'dp2_model': [100., p]})
+                   for i, (e, p) in enumerate(zip(errors, points))]
+        return al.stop_by_response(history, al.LoopSettings())
+    assert 'отклик' in reason([5, 5, 5], [200, 200, 200])
+    assert not reason([5, 5, 5], [200, 210, 220])
+    assert not reason([5, 4.99, 4.98, 4.97], [200, 199, 198, 197])
+    assert 'ошибка' in reason([5, 6, 8, 7], [200, 210, 220, 215])

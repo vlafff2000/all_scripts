@@ -86,7 +86,7 @@ def test_group_batch_continues_after_threshold(tmp_path, monkeypatch, manual, re
     meta = root / 'RESULTS' / 'BASE' / 'outsol_ts_maps.meta'
     meta.parent.mkdir(parents=True)
     meta.write_text('[timesteps]\n2014-01-01 = 5\n2014-01-30 = 20\n')
-    settings = LoopSettings(work_min=60, max_iter=2 if refine else 1, threshold_pct=2 if refine else 10)
+    settings = LoopSettings(work_min=60, max_iter=8 if with_snapshots else 2 if refine else 1, threshold_pct=2 if refine else 10)
     studies = [study(10, 'W1', 111), study(14, 'W2', 222)]
     for item in studies:
         item.wbp, item.bhp, item.a, item.b = [100], [90], 1, 1
@@ -124,7 +124,7 @@ def test_group_batch_continues_after_threshold(tmp_path, monkeypatch, manual, re
     monkeypatch.setattr(grouped.al, 'adapt_well', adapt)
     def model_regimes(series, steps, model_start):
         well = steps[0].well
-        errors = [25, 5.5, 1.5] if refine else [25, 5]
+        errors = [25, 5, 4, 3, 3, 3] if with_snapshots else [25, 5.5, 1.5] if refine else [25, 5]
         result = {'t': 1, 'err': errors[-1] if well == 'W1' else errors[series - 1]}
         if invalid and well == 'W2' and series == invalid:
             result.update(q=222, q_model=float('nan'))
@@ -173,6 +173,13 @@ def test_group_batch_continues_after_threshold(tmp_path, monkeypatch, manual, re
         assert ('W2', 'ручной снимок', True) in used
         assert 'W2' not in fallback_calls and not hasattr(snap, 'attached')
         assert 'W1' in fallback_calls
+        assert len(calls) == 6
+        assert set(calls[4][1]) == {day(14)}
+        assert 'отклик' in batch.state['dates'][0]['message']
+        from schedule_pxg.gdi_adapt.verify import build
+        assert all('отклик' in r['reason'] for r in build(str(work)))
+        assert next(item['results']['W2']['k'] for item in batch.state['dates'] if 'W2' in item['results']) == 3
+        return
     assert [call[0] for call in calls] == [5] * (3 if refine else 2)
     assert set(calls[0][1]) == {day(10), day(14)} and set(calls[1][1]) == {day(10), day(14)}
     assert '111.0' in calls[1][2] and '30 JAN' not in calls[1][2]
