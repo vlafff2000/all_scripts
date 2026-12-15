@@ -25,7 +25,7 @@ from .gdi_adapt.selection import chosen_for_kit
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOOPS: Dict[str, dict] = {}
 _ids = itertools.count(1)
-KEYS = ('exe', 'model', 'workdir', 'restart', 'date', 'threshold_pct', 'max_iter', 'metric', 'wells', 'batch', 'snapshots', 'accept_formula', 'gpu', 'work_min', 'rest_min', 'work_steps', 'copy_ext', 'full_dirs', 'run_mode', 'manual_group', 'target', 'curve_dev_pct')
+KEYS = ('exe', 'model', 'workdir', 'restart', 'date', 'threshold_pct', 'early_stop_pct', 'max_iter', 'metric', 'wells', 'batch', 'snapshots', 'accept_formula', 'gpu', 'work_min', 'rest_min', 'work_steps', 'copy_ext', 'full_dirs', 'run_mode', 'manual_group', 'target', 'curve_dev_pct')
 
 
 def _find_data(path: str) -> str:
@@ -241,12 +241,15 @@ def start(p, folder: str, opts: dict, sel, cfg: Config) -> dict:
             well_thr[g.wname] = float(thr)
     st = autoloop.LoopSettings(threshold_pct=_num(opts.get('threshold_pct'), float, 10.0), max_iter=_num(opts.get('max_iter'), int, 3),
                                metric=str(opts.get('metric') or 'dp2'), well_threshold=well_thr,
+                               early_stop_pct=_num(opts.get('early_stop_pct'), float, 2.0),
                                target=str(opts.get('target') or 'points'), curve_dev_pct=_num(opts.get('curve_dev_pct'), float, 5.0),
                                work_min=_num(opts.get('work_min'), float, 60.0), rest_min=_num(opts.get('rest_min'), float, 30.0), work_steps=_num(opts.get('work_steps'), int, 1))
     if st.work_min == 0:  # прежняя сохранённая настройка «сутки»: переводим на час во всех режимах
         st.work_min = 60.0
     if st.max_iter < 0 or not 0 <= st.threshold_pct < float('inf') or st.metric not in ('dp2', 'regimes'):
         raise ValueError('Задайте допустимые порог, метрику и число итераций.')
+    if not 0 <= st.early_stop_pct < float('inf'):
+        raise ValueError('Цель ранней остановки должна быть конечным неотрицательным числом.')
     if st.target not in ('points', 'auto_curve') or not 0 <= st.curve_dev_pct < float('inf'):
         raise ValueError('Проверьте режим выбора цели и порог отклонения точек от кривой.')
     if not 0 <= st.work_min < float('inf') or not 0 <= st.rest_min < float('inf') or st.work_steps < 1:
@@ -354,10 +357,33 @@ def stop(lid: str) -> dict:
     return {'ok': True}
 
 
-def batch_include_lines(dates: list, one_date: str = '') -> tuple:
+def batch_include_lines(dates: list, one_date: str = '', model: str = '') -> tuple:
     """Строки include очереди и число скважин. По умолчанию мульты ставятся на дату ГДИ каждой скважины; one_date (ГГГГ-ММ-ДД) -
     все подобранные мульты одним блоком на эту дату, чтобы настройка действовала весь период адаптации, а не только с даты ГДИ.
     Мульты в очереди итоговые от базовой модели, поэтому на одной дате они не накапливаются."""
+    if model:
+        from .gdi_adapt import schedule_mults
+        from .gdi_adapt.regime_run import _fmt
+        try:
+            common = datetime.strptime(one_date, '%Y-%m-%d') if one_date else None
+        except ValueError:
+            raise ValueError('Дата include: ГГГГ-ММ-ДД, например 2013-01-01.')
+        changes = {}
+        for item in sorted(dates, key=lambda x: x['date']):
+            when = common or datetime.strptime(item['date'], '%Y-%m-%d')
+            for well, result in item['results'].items():
+                changes[when, well] = result
+        if not changes:
+            raise ValueError('В очереди пока нет результатов.')
+        blocks = schedule_mults.correction_blocks(schedule_mults.read_events(model), changes)
+        lines = ['-- Применяйте каждый блок после исходных команд его даты, включая COMPDAT.',
+                 '-- Блоки после реперфорации восстанавливают подобранную поправку на изменённых соединениях.']
+        for date, block in blocks.items():
+            time = '' if date == date.replace(hour=0, minute=0, second=0, microsecond=0) else f' {date:%H:%M:%S}'
+            lines.extend(['DATES', _fmt(date) + time + ' /', '/', *block])
+        if not blocks:
+            lines.append('-- Исходная модель уже соответствует цели. Поправки не требуются.')
+        return lines, len(changes)
     if one_date:
         try:
             when = datetime.strptime(one_date, '%Y-%m-%d')
@@ -395,7 +421,7 @@ def write_include(lid: str, k: int, out_dir: str, one_date: str = '') -> dict:
     e = _get(lid)
     loop = e['loop']
     if e.get('batch'):                                  # очередь: один include на все даты с лучшими итогами по скважинам
-        lines, n = batch_include_lines(loop.state['dates'], one_date)
+        lines, n = batch_include_lines(loop.state['dates'], one_date, loop.model_data)
         if loop.state.get('mode') in ('intervals', 'full'):
             out_dir = loop.workdir
             lines.insert(0, '-- Применять к той версии исходной модели, по которой выполнялась адаптация.')
@@ -407,10 +433,9 @@ def write_include(lid: str, k: int, out_dir: str, one_date: str = '') -> dict:
     m = loop.rollback(int(k))
     if not m:
         raise ValueError('На итерации %s мультов нет (это базовый прогон).' % k)
-    rows = [(w, v['inc'], v.get('d')) for w, v in sorted(m.items())]
-    lines = ['-- Мульты автоцикла ГДМ, итерация %s (итоговые от базовой модели)' % k] + _keywords(loop.start, rows, True)
+    lines, n = batch_include_lines([{'date': loop.start.strftime('%Y-%m-%d'), 'results': m}], model=loop.model_data)
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, 'wpimult_wdfac_loop.inc')
     with open(path, 'w', encoding='utf-8') as f:
         f.write('\n'.join(lines))
-    return {'path': path, 'wells': len(rows)}
+    return {'path': path, 'wells': n}

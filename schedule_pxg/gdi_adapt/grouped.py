@@ -12,8 +12,8 @@ from datetime import datetime, timedelta
 from collections import defaultdict
 from pathlib import Path
 
-from . import autoloop as al, case_build as cb, regime_run as rr
-from .data_patch import _keywords, scan_dates
+from . import autoloop as al, case_build as cb, regime_run as rr, schedule_mults as sm
+from .data_patch import scan_dates
 from .errors import AdaptError, PhaseMismatch
 from .model_phases import ModelCells, assess_snapshot, check_cells
 from .rsm import parse_rsm
@@ -68,7 +68,7 @@ def _history(model):
     return events
 
 
-def build_case(model, work, by_day, mults, settings, fixed=None, end_date=None, history=None):
+def build_case(model, work, by_day, mults, settings, fixed=None, end_date=None, history=None, mult_events=None):
     dates = sorted(by_day)
     if not dates:
         raise ValueError('В прогоне нет исследований.')
@@ -82,33 +82,29 @@ def build_case(model, work, by_day, mults, settings, fixed=None, end_date=None, 
     chunks = [generated]
     steps = {}
     now = None
-    totals = {}
     history_lines = list(history.get(None, []))
     source_days = iter(sorted(day for day in history if day is not None))
     next_day = next(source_days, None)
     fixed = fixed or {}
-    changes = defaultdict(dict)
-    for (date, well), pair in {**fixed, **mults}.items():
-        changes[date][well] = pair
-    for date in sorted((set(history) - {None}) | set(by_day) | set(changes)):
+    changes = {**fixed, **mults}
+    if mult_events is None:
+        mult_events = sm.read_events(model)
+    corrections = sm.correction_blocks(mult_events, changes, until=end_date or dates[-1])
+    for date in sorted((set(history) - {None}) | set(by_day) | set(corrections)):
         if date < first or date > max(dates):
             continue
         original = history.get(date, [])
         if now is not None and date < now:
-            if date not in by_day and date not in changes and not any(cb._clean(line) for line in original):
+            if date not in by_day and date not in corrections and not any(cb._clean(line) for line in original):
                 continue
             raise cb.CaseError(f'Режимы ГДИ перекрывают события расписания на {date:%d.%m.%Y}. '
                                'Уменьшите время работы и отдыха или используйте прогоны по датам.')
         if any(cb._clean(line).upper() in ('TSTEP', 'TIME', 'END') for line in original):
             raise cb.CaseError('Групповой прогон требует календарного расписания DATES без TSTEP, TIME и END между ГДИ.')
         at = [] if date == now else ['DATES', rr._fmt(date) + ' /', '/']
-        pairs = []
-        for well, pair in sorted(changes.get(date, {}).items()):
-            total = pair['inc']
-            pairs.append((well, total / totals.get(well, 1.0), pair.get('d')))
-            totals[well] = total
+        correction = corrections.get(date, [])
         if date not in by_day:
-            chunks.append('\n'.join(at + original + (_keywords(date, pairs, False) if pairs else [])))
+            chunks.append('\n'.join(at + original + correction))
             now = date
             continue
         while next_day is not None and next_day <= date:
@@ -119,7 +115,7 @@ def build_case(model, work, by_day, mults, settings, fixed=None, end_date=None, 
             raise cb.CaseError('Повтор исследования одной скважины на ту же дату в группе.')
         # На дату ГДИ сначала применяем события исходного расписания, затем тестовые режимы.
         text, results, _ = rr.build_test_schedule('', date, rates, step_days=settings.step_days,
-                                                  extra_lines=original + (_keywords(date, pairs, False) if pairs else []),
+                                                  extra_lines=original + correction,
                                                   prior_text='\n'.join(history_lines), work_min=settings.work_min,
                                                   rest_min=settings.rest_min, work_steps=settings.work_steps)
         schedule = text.splitlines()
@@ -144,7 +140,7 @@ def build_case(model, work, by_day, mults, settings, fixed=None, end_date=None, 
             if any(cb._clean(line).upper() in ('TSTEP', 'TIME', 'END') for line in original):
                 raise cb.CaseError('Календарь до следующего рестарта содержит TSTEP, TIME или END.')
             at = [] if date == now else ['DATES', rr._fmt(date) + ' /', '/']
-            chunks.append('\n'.join(at + original))
+            chunks.append('\n'.join(at + original + corrections.get(date, [])))
             now = date
         if end_date > now:
             chunks.append('DATES\n' + rr._fmt(end_date) + ' /\n/')
@@ -257,6 +253,8 @@ class GroupedBatch(al.AutoBatch):
             groups = intervals(self.studies, steps, self.mode)
             cells = ModelCells(self.model_data)
             history = _history(self.model_data)
+            mult_events = list(sm.read_events(self.model_data))
+            originals = sm.baseline(mult_events, [(g.date, g.wname) for g in self.studies])
             history_lines = list(history.get(None, []))
             rates = {}
             names = {g.wname for g in self.studies}
@@ -292,6 +290,9 @@ class GroupedBatch(al.AutoBatch):
                         active[g.date].remove(g)
                         report['skipped'][g.wname] = str(exc)
                 active = {date: group for date, group in active.items() if group}
+                first_study_for_well = {}
+                for g in sorted(group, key=lambda g: g.date):
+                    first_study_for_well.setdefault(g.wname, g.date)
                 proposed, fixed = {}, {}
                 samples = {}
                 measured, tried, damping, observations, targets = {}, {}, {}, {}, {}
@@ -307,7 +308,7 @@ class GroupedBatch(al.AutoBatch):
                         items[date]['status'] = 'running'
                     self._push(message=f'Рестарт {restart_date:%d.%m.%Y}, итерация {k}')
                     case = build_case(self.model_data, self.workdir, active, proposed, self.st, fixed,
-                                      end_date=end if self.mode == 'intervals' and k == 0 else None, history=history)
+                                      end_date=end if self.mode == 'intervals' and k == 0 else None, history=history, mult_events=mult_events)
                     rsm_path = self.runner.run(case, restart, f'группа {restart}, итерация {k}', self.cancel)
                     series = parse_rsm(rsm_path)
                     next_active, next_pairs = {}, {}
@@ -334,6 +335,8 @@ class GroupedBatch(al.AutoBatch):
                                        p_res_gdi=[al._f(v) for v in g.wbp], bhp_gdi=[al._f(v) for v in g.bhp],
                                        p_res_model=[al._f(r.get('wbp')) for r in model_rows[g.wname]],
                                        bhp_model=[al._f(r.get('wbhp')) for r in model_rows[g.wname]])
+                            if k == 0:
+                                row['schedule_mults'] = originals[key]
                             iteration['wells'][g.wname] = row
                             if self.st.target == 'auto_curve':
                                 if k == 0:
@@ -371,18 +374,24 @@ class GroupedBatch(al.AutoBatch):
                                 if key in measured:
                                     fixed[key] = measured[key][1]
                                 continue
+                            reason = self.st.target_reached(g.wname, err) if row['err'] is not None else ''
+                            if reason:
+                                report.setdefault('stopped', {})[g.wname] = reason
+                                if k == 0:
+                                    report.setdefault('baseline_met', []).append(g.wname)
+                                if k or first_study_for_well[g.wname] < date:
+                                    fixed[key] = item['results'][g.wname]
+                                continue
                             if k == self.st.max_iter:
                                 if not complete:
                                     report['skipped'][g.wname] = ' '.join(rate_notes) or 'Нет давления на всех режимах ГДИ.'
                                 continue
                             if k and complete and err is not None and not self.manual:
                                 samples.setdefault(key, []).append((current, row))
-                                reason = al.stop_by_response(samples[key], self.st)
+                                reason = al.stop_by_response(samples[key], self.st, self.st.thr(g.wname))
                                 if reason:
                                     report.setdefault('stopped', {})[g.wname] = reason
-                                    winner = item['results'][g.wname]
-                                    if winner['k']:
-                                        fixed[key] = winner
+                                    fixed[key] = item['results'][g.wname]
                                     continue
                             if k and complete and row['a_model'] is not None and row['b_model'] is not None and err is not None:
                                 if complete:

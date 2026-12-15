@@ -38,7 +38,8 @@ def workbook(states, *, macros=False):
     columns = ['Скважина', 'Дата ГДИ', 'Итерация', 'Время', 'Ошибка, %', 'Ошибка ΔP², %',
                'Ошибка депрессии, %', 'Pпл модели − ГДИ, бар', 'WPIMULT', 'D-фактор',
                'A ГДИ', 'B ГДИ', 'A модели', 'B модели', 'Порог, %', 'Источник', 'Режимы', 'Единица Q',
-               'Цель прогона', 'Ошибка ΔP² к кривой, %', 'Обоснование цели']
+               'Цель прогона', 'Ошибка ΔP² к кривой, %', 'Обоснование цели',
+               'Исходный WPIMULT мин.', 'Исходный WPIMULT макс.', 'Исходный WDFAC', 'Дата переопределения соединений']
     data.write_row(0, 0, columns, header)
     table = wb.add_worksheet('Все итерации')
     table.write_row(0, 0, columns + ['Полные данные прогона'], header)
@@ -47,12 +48,14 @@ def workbook(states, *, macros=False):
         for j, it in enumerate(iterations):
             w = it['wells'][well]
             m = (it.get('mults') or {}).get(well) or {}
+            original = w.get('schedule_mults') or {}
             values = [well, date, it.get('k'), it.get('at'), w.get('err'), w.get('err_dp2'),
                       w.get('err_dep'), w.get('p_res_gap'), m.get('inc'), m.get('d'), w.get('a_gdi'),
                       w.get('b_gdi'), w.get('a_model'), w.get('b_model'), threshold, m.get('source'),
                       json.dumps({'q': w.get('q'), 'dep_gdi': w.get('dep_gdi'), 'dep_model': w.get('dep_model')}, ensure_ascii=False),
                       w.get('ab_q_scale', 1000), 'Кривая A и B' if w.get('target_used') == 'curve' else 'Режимные точки',
-                      w.get('err_curve'), w.get('target_reason')]
+                      w.get('err_curve'), w.get('target_reason'), original.get('pi_min'), original.get('pi_max'),
+                      original.get('dfac'), original.get('reset')]
             for k, value in enumerate(values):
                 if value is not None and (not isinstance(value, float) or math.isfinite(value)):
                     data.write(1 + i * block + j, k, value)

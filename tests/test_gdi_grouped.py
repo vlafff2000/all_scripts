@@ -86,7 +86,7 @@ def test_group_batch_continues_after_threshold(tmp_path, monkeypatch, manual, re
     meta = root / 'RESULTS' / 'BASE' / 'outsol_ts_maps.meta'
     meta.parent.mkdir(parents=True)
     meta.write_text('[timesteps]\n2014-01-01 = 5\n2014-01-30 = 20\n')
-    settings = LoopSettings(work_min=60, max_iter=8 if with_snapshots else 2 if refine else 1, threshold_pct=2 if refine else 10)
+    settings = LoopSettings(work_min=60, max_iter=8 if with_snapshots else 2 if refine else 1, threshold_pct=2 if refine else 10, early_stop_pct=0 if invalid else 2)
     studies = [study(10, 'W1', 111), study(14, 'W2', 222)]
     for item in studies:
         item.wbp, item.bhp, item.a, item.b = [100], [90], 1, 1
@@ -181,8 +181,10 @@ def test_group_batch_continues_after_threshold(tmp_path, monkeypatch, manual, re
         assert next(item['results']['W2']['k'] for item in batch.state['dates'] if 'W2' in item['results']) == 3
         return
     assert [call[0] for call in calls] == [5] * (3 if refine else 2)
-    assert set(calls[0][1]) == {day(10), day(14)} and set(calls[1][1]) == {day(10), day(14)}
-    assert '111.0' in calls[1][2] and '30 JAN' not in calls[1][2]
+    assert set(calls[0][1]) == {day(10), day(14)}
+    assert set(calls[1][1]) == ({day(14)} if refine and not invalid else {day(10), day(14)})
+    assert ('111.0' in calls[1][2]) == (not refine or bool(invalid))
+    assert '30 JAN' not in calls[1][2]
     if invalid == 2:
         assert set(calls[2][1]) == {day(10)}  # недостоверную W2 исключили, W1 продолжает подбор
     report = json.loads((work / 'loop_2014-01-14.json').read_text())
@@ -267,3 +269,18 @@ def test_cancel_during_locked_report_preserves_temporary_result(tmp_path, monkey
     saved = Path(batch.state['pending_report'])
     assert json.loads(saved.read_text(encoding='utf-8')) == {'iterations': [1, 2, 3]}
     assert not (tmp_path / 'loop_2014-01-10.json').exists()
+
+
+def test_group_reapplies_multiplier_after_original_compdat(tmp_path):
+    root = tmp_path / 'model'
+    make_model(root)
+    a = root / 'sch_a.inc'
+    a.write_text(a.read_text() + 'COMPDAT\nW1 1 1 1 2 OPEN /\n/\n')
+    b = root / 'sch_b.inc'
+    b.write_text(b.read_text().replace(' 14 JAN', ' 12 JAN 2014 /\n/\nCOMPDAT\nW1 1 1 1 1 OPEN /\n/\nDATES\n 14 JAN'))
+    studies = {day(10): [study(10, 'W1', 111)], day(14): [study(14, 'W1', 222)]}
+    pairs = {(day(10), 'W1'): {'inc': 2, 'd': 3}, (day(14), 'W1'): {'inc': 6, 'd': 4}}
+    case = grouped.build_case(str(root / 'BASE.DATA'), str(tmp_path / 'work'), studies, pairs, LoopSettings())
+    text = Path(case['include']).read_text()
+    assert text.index('W1 1 1 1 1 OPEN /') < text.index('W1\t2\t1 1 1 /') < text.index('14 JAN')
+    assert text.index('14 JAN') < text.index('W1\t3\t/') < text.index('222.0')

@@ -281,10 +281,10 @@ def build_case(src_data: str, workdir: str, start: datetime, regimes: Dict[str, 
                 continuation.extend(prefix)
                 if following_dates:
                     break
-        history_on_day = _expand_day_includes(rr.events_on_date(t, start) + continuation, src_dir)
+        history_on_day = _expand_day_includes(rr.events_on_date(t, start, preserve_mults=True) + continuation, src_dir)
         sched_text, steps, rep = rr.build_test_schedule(t, start, regimes, mults, step_days, extra_lines, prior_text=prior_text,
                                                        work_min=work_min, rest_min=rest_min, work_steps=work_steps,
-                                                       day_lines=continuation, day_history=history_on_day)
+                                                       day_lines=continuation, day_history=history_on_day, preserve_mults=True)
     os.makedirs(workdir, exist_ok=True)
     with open(os.path.join(workdir, inc_name), 'w', encoding=e if e != 'utf-8-sig' else 'utf-8', newline='') as f:
         f.write(sched_text)

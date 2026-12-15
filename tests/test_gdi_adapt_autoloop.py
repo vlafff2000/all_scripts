@@ -122,7 +122,7 @@ class TestLoop(unittest.TestCase):
         self.assertAlmostEqual(lp.journal.total('W1'), TRUE_M['W1'], delta=0.15)                # журнал: лучший итог
         self.assertTrue(os.path.exists(os.path.join(self.tmp.name, 'work', 'loop.json')))
 
-    def test_bad_steps_return_to_best_then_stop(self):
+    def test_bad_steps_return_to_best_and_keep_trying_above_acceptance(self):
         # Шаг после ухудшения считается от лучшей пары; старая настройка остановки по застою не сокращает подбор.
         orig = al.next_mult
         al.next_mult = lambda hist, limit, bounds: (math.log(1e-6), True)             # всегда тянет мульт в сторону худшей ошибки
@@ -131,9 +131,8 @@ class TestLoop(unittest.TestCase):
             st = lp.run()
         finally:
             al.next_mult = orig
-        self.assertIn('отклику', st['stop_reason'])
-        self.assertLess(len(st['iterations']), 13)
-        self.assertIn('W1', st['stopped'])
+        self.assertEqual(st['stop_reason'], 'лимит итераций')
+        self.assertEqual(len(st['iterations']), 13)
         best = min(it['wells']['W1']['err'] for it in st['iterations'] if it['k'] > 0)
         self.assertEqual(st['iterations'][1]['wells']['W1']['err'], best)                # лучшей остаётся стартовая пара по формуле
         mults = [it['mults']['W1']['inc'] for it in st['iterations'] if it['k'] > 0]
@@ -164,13 +163,22 @@ class TestLoop(unittest.TestCase):
         self.assertLess(state['iterations'][2]['mults']['W1']['d'], state['iterations'][1]['mults']['W1']['d'])
         self.assertEqual(state['iterations'][2]['wells']['W1']['err'], 4.0)
 
+    def test_baseline_within_target_needs_no_new_multipliers(self):
+        lp = self.loop(threshold_pct=5, early_stop_pct=2)
+        lp._iteration = lambda k, mults, label: {'k': k, 'label': label, 'mults': {},
+                                               'wells': {w: {'err': 2.0} for w in lp.gdis}}
+        state = lp.run()
+        self.assertEqual(len(state['iterations']), 1)
+        self.assertEqual(set(state['stopped']), set(lp.gdis))
+        self.assertEqual(lp.journal.entries('W1'), [])
+
     def test_zero_iteration_limit_explains_why_only_baseline_ran(self):
         lp = self.loop(threshold_pct=5, max_iter=0)
         state = lp.run()
         self.assertEqual(state['status'], 'done')
         self.assertEqual(state['stop_reason'], 'лимит итераций')
 
-    def test_refines_after_threshold_and_retains_best_iteration(self):
+    def test_refines_after_acceptance_and_stops_at_target(self):
         lp = al.AutoLoop(self.data, os.path.join(self.tmp.name, 'work'), FakeRunner(), [make_gdi()[0]],
                          self.cfg, pvt(), al.LoopSettings(threshold_pct=5, max_iter=3), restart=7)
         lp._initial_mults = lambda: {'W1': {'inc': 1.0, 'd': 2e-5, 'source': 'формула'}}
@@ -181,8 +189,8 @@ class TestLoop(unittest.TestCase):
             return {'k': k, 'label': label, 'mults': mults or {}, 'wells': {'W1': row}}
         lp._iteration = iteration
         state = lp.run()
-        self.assertEqual([it['wells']['W1']['err'] for it in state['iterations']], [20.0, 4.0, 2.0, 3.0])
-        self.assertEqual(state['stop_reason'], 'лимит итераций')
+        self.assertEqual([it['wells']['W1']['err'] for it in state['iterations']], [20.0, 4.0, 2.0])
+        self.assertIn('Достигнута цель', state['stopped']['W1'])
         self.assertEqual(lp.best('W1')['k'], 2)
 
     def test_new_nearby_pair_avoids_previously_run_values(self):
@@ -214,9 +222,8 @@ class TestLoop(unittest.TestCase):
             st = self.loop(threshold_pct=0.001, max_iter=12, metric='regimes', stall_stop=True, min_gain_pct=-1e9).run()
         finally:
             al.next_mult = orig
-        self.assertIn('отклику', st['stop_reason'])
-        self.assertLess(len(st['iterations']), 13)
-        self.assertIn('W1', st['stopped'])
+        self.assertEqual(st['stop_reason'], 'лимит итераций')
+        self.assertEqual(len(st['iterations']), 13)
         m = [it['mults']['W1']['inc'] for it in st['iterations'] if it['k'] > 0]
         self.assertLessEqual(abs(math.log(m[1] / m[0])), math.log(1.5) + 1e-6)             # первая доработка от формулы короткая
 
@@ -245,7 +252,7 @@ class TestLoop(unittest.TestCase):
         first = st['iterations'][1]['mults']['W2']
         self.assertEqual(first['inc'], 1.0)
         self.assertIn('старт с мульта 1,0', first['source'])
-        last = st['iterations'][-1]
+        last = next(i for i in reversed(st['iterations']) if 'W2' in i['wells'])
         self.assertGreater(len(st['iterations']), 2)                                             # были уточняющие прогоны на модели
         self.assertLessEqual(last['wells']['W2']['err'], 2.0)
         self.assertAlmostEqual(last['mults']['W2']['inc'], TRUE_M['W2'], delta=0.05 * TRUE_M['W2'])
@@ -266,7 +273,7 @@ class TestLoop(unittest.TestCase):
             rr.snapshot_with_fallback = orig
         self.assertIn('не работает', st['skipped']['W2'])
         self.assertEqual(st['iterations'][1]['mults']['W2']['inc'], 1.0)
-        self.assertIn('W2', st['iterations'][-1]['wells'])
+        self.assertIn('W2', st['stopped'])
 
     def test_iteration_limit_and_rollback(self):
         lp = self.loop(threshold_pct=0.0001, max_iter=2, min_gain_pct=-1e9)

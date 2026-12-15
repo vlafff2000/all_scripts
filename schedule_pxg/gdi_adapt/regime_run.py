@@ -43,13 +43,15 @@ def cut_schedule(text: str, start: datetime, preserve_mults: bool = False) -> Li
     return lines
 
 
-def events_on_date(text: str, start: datetime) -> List[str]:
+def events_on_date(text: str, start: datetime, preserve_mults: bool = False) -> List[str]:
     """Исходные команды после даты ГДИ до следующей календарной даты.
 
     В блоке из нескольких DATES команды относятся только к последней дате. Не повторяем
     временные шаги: они сместили бы начало исследования и исказили всё расписание.
     """
-    lines = strip_marked(text.splitlines())
+    lines = text.splitlines()
+    if not preserve_mults:
+        lines = strip_marked(lines)
     blocks = scan_dates(lines)
     out = []
     for i, block in enumerate(blocks):
@@ -147,15 +149,16 @@ class RegimeStep:
 def build_test_schedule(text: str, start: datetime, regimes: Dict[str, Sequence[float]], mults: Optional[list] = None,
                         step_days: int = 1, extra_lines: Sequence[str] = (), prior_text: str = '', work_min: float = 60.0,
                         rest_min: float = 30.0, work_steps: int = 1,
-                        day_lines: Sequence[str] = (), day_history: Optional[Sequence[str]] = None) -> Tuple[str, List[RegimeStep], dict]:
+                        day_lines: Sequence[str] = (), day_history: Optional[Sequence[str]] = None,
+                        preserve_mults: bool = False) -> Tuple[str, List[RegimeStep], dict]:
     """Расписание тестового прогона. regimes: {скважина: [дебиты режимов, ст. м³/сут]}; mults: [(скважина, приращение WPIMULT, D|None)]
     на дату start; extra_lines - дополнительные ключевые слова на дату start (например COMPDAT для проверки смены интервала).
     Один режим — work_min минут работы и rest_min минут остановки; давление читается в конце работы.
     work_steps разбивает общую длительность работы на равные шаги. После последнего отдыха возвращается история.
     step_days сохранён для совместимости вызовов, но не определяет длительность режима."""
     nl = '\r\n' if '\r\n' in text else '\n'
-    base = cut_schedule(text, start)
-    original = events_on_date(text, start) + list(day_lines)
+    base = cut_schedule(text, start, preserve_mults)
+    original = events_on_date(text, start, preserve_mults) + list(day_lines)
     wells = list(regimes)
     history = prior_text.splitlines() + base + list(day_history if day_history is not None else original) + list(extra_lines)
     hist = last_hist_gas_rates(history, wells)
@@ -165,10 +168,9 @@ def build_test_schedule(text: str, start: datetime, regimes: Dict[str, Sequence[
         raise NoHistoryError(miss)
     kmax = max(len(q) for q in regimes.values())
     out = list(base) + [MARK + ' (начало) тестовый прогон по режимам ГДИ', 'DATES', f'{_fmt(start)}\t/', '/']
-    out += original
+    out += original + list(extra_lines)
     if mults:
         out += _keywords(start, mults, False)
-    out += list(extra_lines)
     steps: List[RegimeStep] = []
     if work_min == 0:  # проекты, сохранённые до перехода на часовые режимы
         work_min = 60.0
