@@ -446,12 +446,13 @@ export const histModelXlsx = (b: HmBody) => download('/api/results/histmodel/xls
 
 /** Автоцикл подбора мультов по тестовому прогону модели (шаг 7 вкладки «Адаптация по ГДИ»). */
 export interface LoopOpts {
-  exe: string; model: string; workdir: string; restart: string; date: string; threshold_pct: number; max_iter: number; metric: 'regimes' | 'dp2'; wells: string[]
+  exe: string; model: string; workdir: string; restart: string; date: string; threshold_pct: number; early_stop_pct: number; max_iter: number; metric: 'regimes' | 'dp2'; wells: string[]
   batch: boolean; snapshots: string; accept_formula: boolean; gpu: boolean
   run_mode: "dates" | "intervals" | "full"; manual_group: boolean; work_min: number; rest_min: number
   target: 'points' | 'auto_curve'; curve_dev_pct: number
 }
 export interface LoopWell {
+  schedule_mults?: { pi_min: number | null; pi_max: number | null; dfac: number; reset: string | null; unsupported: string | null }
   err: number | null; err_dep: number | null; err_dp2: number | null; p_res_gap: number | null; e: number | null
   dep_model: (number | null)[]; dep_gdi: (number | null)[]; q: number[]; a_model: number | null; b_model: number | null; a_gdi: number | null; b_gdi: number | null
   dp2_gdi?: (number | null)[]; dp2_model?: (number | null)[]; q_model?: (number | null)[]
@@ -464,7 +465,7 @@ export interface LoopIter { k: number; label: string; mults: Record<string, Loop
 interface RestartStatus { gpu_note?: string; source_restart?: { step: number; date: string }; work_restart?: { step: number; date: string } }
 export interface LoopState extends RestartStatus {
   id: string; status: 'idle' | 'running' | 'done' | 'failed' | 'cancelled'; message: string; stop_reason: string; date: string; wells: string[]
-  iterations: LoopIter[]; thresholds: Record<string, number>; metric: string; stopped?: Record<string, string>; skipped?: Record<string, string>; skipped_dates?: string[]
+  iterations: LoopIter[]; baseline_met?: string[]; thresholds: Record<string, number>; metric: string; stopped?: Record<string, string>; skipped?: Record<string, string>; skipped_dates?: string[]
   job: { status: string; step: number; seconds: number; error: string; log_tail: string } | null
 }
 export interface LoopDefaults { model: string; exe: string; workdir: string; snapshots: string; free_gb: number | null; results_gb: number | null; work_exists: boolean }

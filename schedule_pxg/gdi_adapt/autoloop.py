@@ -29,6 +29,7 @@ from .adapt import adapt_well
 from .errors import AdaptError, PhaseMismatch
 from .gdi import CONVERSION, GDI
 from .mults import MultJournal
+from . import schedule_mults
 from .rsm import parse_rsm
 
 
@@ -36,6 +37,7 @@ from .rsm import parse_rsm
 class LoopSettings:
     threshold_pct: float = 10.0                 # общий порог ошибки депрессии, %
     well_threshold: Dict[str, float] = field(default_factory=dict)   # порог по скважине (инженер задаёт сам)
+    early_stop_pct: float = 2.0                 # целевая ошибка для остановки отдельной скважины
     max_iter: int = 3                           # лимит прогонов после базового: формула (1) и до двух доводок; больше не помогало (лучшей в 87 % случаев была формула)
     step_limit: float = 4.0                     # мульт за итерацию меняется не более чем в столько раз
     min_gain_pct: float = 1.0                   # минимальный относительный выигрыш по лучшей ошибке, %
@@ -56,6 +58,14 @@ class LoopSettings:
 
     def thr(self, w: str) -> float:
         return float(self.well_threshold.get(w, self.threshold_pct))
+
+
+    def target_reached(self, w: str, error) -> str:
+        # Индивидуальный порог приёмки может быть строже общей цели остановки.
+        limit = min(self.early_stop_pct, self.thr(w))
+        if _f(error) is not None and error <= limit:
+            return f'Достигнута цель: ошибка {error:.3g} % при цели {limit:g} %.'
+        return ''
 
 
 class Runner:
@@ -265,8 +275,8 @@ def pair_key(pair):
     return format(pair['inc'], '.8g'), None if d is None else format(d, '.8e')
 
 
-def stop_by_response(samples, settings):
-    """Только проверенные пары одной скважины и даты. Порог приемки не является критерием остановки."""
+def stop_by_response(samples, settings, acceptance=float('inf')):
+    """Только проверенные пары одной скважины и даты. Слабый прогресс учитываем после достижения порога приёмки."""
     if not settings.stall_stop or not samples:
         return ''
     errors = [row['err'] for _, row in samples]
@@ -284,7 +294,7 @@ def stop_by_response(samples, settings):
             if peak <= 0.001 and min(errors[-n:]) >= min(errors[:-n]):
                 return f'После {n} изменений WPIMULT/DFAC отклик по режимам ≤ 0,1 %, улучшения нет. Проверьте ограничения скважины и ГДИ.'
     n = settings.stall_n
-    if n > 0 and len(errors) > n:
+    if min(errors) <= acceptance and n > 0 and len(errors) > n:
         before = min(errors[:-n])
         # Небольшое, но устойчивое снижение ошибки при каждой пробе имеет смысл продолжать.
         if all(a - b > max(1e-8, a * 1e-4) for a, b in zip(errors[-n-1:], errors[-n:])) and errors[-1] < before:
@@ -324,7 +334,7 @@ def _start_d(snap) -> Optional[float]:
 class AutoLoop:
     def __init__(self, model_data: str, workdir: str, runner: Runner, gdis: Sequence[GDI], cfg, pvt, settings: Optional[LoopSettings] = None,
                  restart: Optional[int] = None, journal: Optional[MultJournal] = None, on_update: Optional[Callable[[dict], None]] = None,
-                 snapshots: Optional[dict] = None, tag: str = ''):
+                 snapshots: Optional[dict] = None, tag: str = '', originals=None):
         dates = {g.date for g in gdis}
         if len(dates) != 1:
             raise ValueError('один цикл ведётся по одной дате ГДИ: сгруппируйте исследования по датам')
@@ -332,6 +342,8 @@ class AutoLoop:
         self.model_data, self.workdir, self.runner = model_data, workdir, runner
         self.gdis = {g.wname: g for g in gdis}
         self.targets = {}
+        self.finished_wells = set()
+        self.originals = originals
         self.cfg, self.pvt, self.st = cfg, pvt, settings or LoopSettings()
         self.restart, self.journal, self.on_update = restart, journal, on_update
         self.cancel = threading.Event()
@@ -384,7 +396,8 @@ class AutoLoop:
 
     # ---------- одна итерация ----------
     def _iteration(self, k: int, mults: Optional[Dict[str, dict]], label: str) -> dict:
-        regimes = {w: [float(x) for x in g.q] for w, g in self.gdis.items()}
+        regimes = {w: [float(x) for x in g.q] for w, g in self.gdis.items()
+                   if w not in self.finished_wells}
         rows = [(w, m['inc'], m.get('d')) for w, m in (mults or {}).items()] or None
         case = cb.build_case(self.model_data, self.workdir, self.start, regimes, rows, name='test', step_days=self.st.step_days,
                              work_min=self.st.work_min, rest_min=self.st.rest_min, work_steps=self.st.work_steps)
@@ -394,7 +407,8 @@ class AutoLoop:
         t0 = float((self.start - msd).days)
         mr = rr.model_regimes(series, case['steps'], msd)
         wells = {}
-        for w, g in self.gdis.items():
+        for w in regimes:
+            g = self.gdis[w]
             c = rr.compare_with_gdi(mr[w], g.wbp, g.bhp, self.cfg.ab_q_units)
             issues = rr.regime_issues(mr[w], c, len(g.q))
             err = c['err_dep_pct'] if self.st.metric == 'regimes' else c['err_dp2_pct']
@@ -417,12 +431,14 @@ class AutoLoop:
                 except ValueError as e:
                     wells[w]['snapshot_error'] = str(e)
                     self.state.setdefault('snapshot_errors', {})[w] = str(e)
-        return {'k': k, 'label': label, 'mults': {w: dict(m) for w, m in (mults or {}).items()}, 'wells': wells, 'rsm': rsm,
+        return {'k': k, 'label': label, 'mults': {w: dict(m) for w, m in (mults or {}).items() if w in wells}, 'wells': wells, 'rsm': rsm,
                 'at': time.strftime('%Y-%m-%d %H:%M:%S')}
 
     def _initial_mults(self) -> Dict[str, dict]:
         out = {}
         for w, g in self.gdis.items():
+            if w in self.finished_wells:
+                continue
             snap = self.snapshots.get(w)
             if snap is None:
                 if self.phase_cells is not None:
@@ -457,15 +473,30 @@ class AutoLoop:
     # ---------- цикл ----------
     def run(self) -> dict:
         self.state['started'] = time.time()
-        self._push(status='running', message='итерация 0: базовый прогон без мультов')
+        self._push(status='running', message='итерация 0: прогон исходной модели')
         its: List[dict] = self.state['iterations']
         hist: Dict[str, List[tuple]] = {}
-        done: set = set()
+        done = self.finished_wells
         samples = {}
         best: Dict[str, dict] = {}                                   # лучшая пара по скважине: err, m, wr, pt (точка в hist)
         damp: Dict[str, float] = {}                                  # доверительный шаг: после неудачи вдвое меньше
         try:
-            its.append(self._iteration(0, None, 'базовый (без мультов)'))
+            original = self.originals
+            if original is None:
+                original = schedule_mults.baseline(schedule_mults.read_events(self.model_data),
+                                                   [(self.start, w) for w in self.gdis])
+            its.append(self._iteration(0, None, 'исходная модель'))
+            for w, row in its[0]['wells'].items():
+                row['schedule_mults'] = original[self.start, w]
+                error = row.get('err_curve') if row.get('calibration_target') == 'curve' else row['err']
+                reason = self.st.target_reached(w, error)
+                if reason:
+                    done.add(w)
+                    self.state.setdefault('stopped', {})[w] = reason
+                    self.state.setdefault('baseline_met', []).append(w)
+            if len(done) == len(self.gdis):
+                self._push(status='done', stop_reason='цель достигнута в исходной модели', message='готово')
+                return self.state
             self._push()
             mults = self._initial_mults()
             for w, m in mults.items():
@@ -497,17 +528,22 @@ class AutoLoop:
                             damp[w] = damp.get(w, 1.0) * 0.5
                             if best[w]['err'] > 0 and wr['err'] >= self.st.bad_jump * best[w]['err']:
                                 damp[w] *= 0.5                                   # заведомо плохая проба: следующий шаг втрое осторожнее
+                    reason = self.st.target_reached(w, wr['err'])
+                    if reason:
+                        self.state.setdefault('stopped', {})[w] = reason
+                        done.add(w)
+                        continue
                     if k >= 2 and w not in done and self._pinned(w, wr, hist.get(w, [])):
                         done.add(w)
                     elif wr['err'] is not None and k < self.st.max_iter:
                         samples.setdefault(w, []).append((m, wr))
-                        reason = stop_by_response(samples[w], self.st)
+                        reason = stop_by_response(samples[w], self.st, self.st.thr(w))
                         if reason:
                             self.state.setdefault('stopped', {})[w] = reason
                             done.add(w)
                 self._push()
                 if all(w in done for w in mults):
-                    self._push(status='done', stop_reason='подбор завершён по отклику скважин' if self.state.get('stopped') else 'подбор остановлен из-за ограничений модели; см. причины по скважинам', message='готово')
+                    self._push(status='done', stop_reason='подбор завершён, причины указаны по скважинам', message='готово')
                     break
                 if k == self.st.max_iter:
                     self._push(status='done', stop_reason='лимит итераций', message='достигнут лимит итераций')
@@ -652,7 +688,7 @@ class AutoBatch:
         return os.path.join(self.workdir, 'batch.json')
 
     def _target_config(self):
-        return {'target': self.st.target, 'metric': self.st.metric,
+        return {'target': self.st.target, 'metric': self.st.metric, 'early_stop_pct': self.st.early_stop_pct,
                 **({'curve_dev_pct': self.st.curve_dev_pct} if self.st.target == 'auto_curve' else {})}
 
     def _load(self) -> None:
@@ -663,12 +699,13 @@ class AutoBatch:
             return
         if old.get('run_id'):
             return
-        if old.get('target_config', {'target': 'points', 'metric': self.st.metric}) != self.state['target_config']:
+        old_target = {'target': 'points', 'metric': self.st.metric, 'early_stop_pct': 2.0, **old.get('target_config', {})}
+        if old_target != self.state['target_config']:
             return
         # Короткий цикл учитываем только при явном завершении по отклику.
         done = {}
         for item in old.get('dates', []):
-            if item.get('status') != 'done' or (item.get('runs', 0) < self.st.max_iter + 1 and not (self.st.stall_stop and item.get('adaptive_done'))):
+            if item.get('status') != 'done' or (item.get('runs', 0) < self.st.max_iter + 1 and not (item.get('adaptive_done'))):
                 continue
             results = item.get('results') or {}
             if not all(w in results and _f(results[w].get('err')) is not None
@@ -779,6 +816,8 @@ class AutoBatch:
         self.state['started'] = time.time()
         self._push(status='running', message='очередь запущена')
         try:
+            original = schedule_mults.baseline(schedule_mults.read_events(self.model_data),
+                                               [(g.date, g.wname) for group in self.groups.values() for g in group])
             for d, group in self.groups.items():
                 item = next(x for x in self.state['dates'] if x['date'] == d.strftime('%Y-%m-%d'))
                 if item['status'] in ('done', 'accepted'):
@@ -810,7 +849,7 @@ class AutoBatch:
                 self._push()
                 snaps = {g.wname: self.snapshots[g.wname] for g in run_group if self.snapshots and g.wname in self.snapshots}
                 self.loop = AutoLoop(self.model_data, self.workdir, self.runner, run_group, self.cfg, self.pvt, self.st, restart, self.journal,
-                                     snapshots=snaps or None, tag='_' + item['date'])
+                                     snapshots=snaps or None, tag='_' + item['date'], originals=original)
                 self.loop.cancel = self.cancel
                 try:
                     st = self.loop.run()
@@ -828,7 +867,7 @@ class AutoBatch:
                         break
                     snaps = {g.wname: self.snapshots[g.wname] for g in run_group if self.snapshots and g.wname in self.snapshots}
                     self.loop = AutoLoop(self.model_data, self.workdir, self.runner, run_group, self.cfg, self.pvt, self.st, restart, self.journal,
-                                         snapshots=snaps or None, tag='_' + item['date'])
+                                         snapshots=snaps or None, tag='_' + item['date'], originals=original)
                     self.loop.cancel = self.cancel
                     st = self.loop.run()
                 if dropped:
@@ -843,6 +882,11 @@ class AutoBatch:
                     if b:
                         m = b['mults'][g.wname]
                         item['results'][g.wname] = {'err': b['wells'][g.wname]['err'], 'inc': m['inc'], 'd': m.get('d'), 'k': b['k'], 'source': m.get('source', '')}
+                    elif st['iterations']:
+                        row = st['iterations'][0]['wells'].get(g.wname, {})
+                        err = row.get('err_curve') if row.get('calibration_target') == 'curve' else row.get('err')
+                        if self.st.target_reached(g.wname, err):
+                            item['results'][g.wname] = dict(err=err, inc=1.0, d=None, k=0, source='исходная модель')
                 if st['status'] == 'cancelled':
                     item['status'] = 'queued'
                     raise Cancelled()

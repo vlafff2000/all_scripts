@@ -22,15 +22,17 @@ export const bestIter = (its: LoopIter[], w: string): LoopIter | undefined => {
 export default function AdaptDashboard({ st, well, setWell, write, busy }: { st: LoopState; well: string; setWell: (w: string) => void; write: (k: number) => void; busy: boolean }) {
   const its = st.iterations
   const thr = (w: string) => st.thresholds[w] ?? 10
+  const baselineMults = its.find(i => i.k === 0)?.wells[well]?.schedule_mults
   const rows = useMemo(() => st.wells.map(w => {
     const b = bestIter(its, w)
     const baseline = its.find(i => i.k === 0)?.wells[w]
-    return { w, base: (baseline?.calibration_target === 'curve' ? baseline.err_curve : baseline?.err) ?? null,
-      best: b, err: b ? (b.wells[w].err as number) : null }
+    const reachedInBase = !b && st.baseline_met?.includes(w) && baseline
+    return { w, reachedInBase, base: (baseline?.calibration_target === 'curve' ? baseline.err_curve : baseline?.err) ?? null,
+      best: b, err: b ? (b.wells[w].err as number) : reachedInBase ? (baseline.calibration_target === 'curve' ? baseline.err_curve : baseline.err) ?? null : null }
   }), [st, its])
 
   const sum = useMemo(() => {
-    const withMult = rows.filter(r => r.best)
+    const withMult = rows.filter(r => r.err !== null)
     const inside = withMult.filter(r => (r.err as number) <= thr(r.w))
     return {
       wells: st.wells.length, inside: inside.length, outside: withMult.length - inside.length, none: st.wells.length - withMult.length,
@@ -45,10 +47,10 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
     const styles: TableStyle[] = [
       ...(green.length ? [{ rows: green, columns: ['c4', 'c8'], ...GREEN }] : []), ...(red.length ? [{ rows: red, columns: ['c4', 'c8'], ...RED }] : [])]
     return tableOf('adapt-loop-overview', 'Обзор скважин (' + st.date + ')',
-      [['Скважина', 'text'], ['Ошибка до, %', 'number', 1], ['Лучшая итерация', 'number', 0], ['WPIMULT (итого)', 'number', 4], ['Ошибка после, %', 'number', 1], ['D-фактор', 'text'], ['Порог, %', 'number', 1], ['Pпл модели − ГДИ, бар', 'number', 1], ['Вывод', 'text']],
+      [['Скважина', 'text'], ['Ошибка до, %', 'number', 1], ['Лучшая итерация', 'number', 0], ['Поправка WPIMULT', 'number', 4], ['Ошибка после, %', 'number', 1], ['D-фактор', 'text'], ['Порог, %', 'number', 1], ['Pпл модели − ГДИ, бар', 'number', 1], ['Вывод', 'text']],
       rows.map(r => {
         const m = r.best?.mults[r.w]
-        return [r.w, r.base, r.best ? r.best.k : null, m ? m.inc : null, r.err, m?.d === null || m?.d === undefined ? '—' : m.d.toExponential(2), thr(r.w),
+        return [r.w, r.base, r.best ? r.best.k : r.reachedInBase ? 0 : null, m ? m.inc : null, r.err, m?.d === null || m?.d === undefined ? '—' : m.d.toExponential(2), thr(r.w),
           r.best ? (r.best.wells[r.w].p_res_gap ?? null) : null, r.err === null ? (st.skipped?.[r.w] || 'нет достоверной оценки') : r.err <= thr(r.w) ? 'в пределах порога' : 'выше порога']
       }), 'Цвет подсказка: порог и меру задаёт инженер, решение по скважине за ним.', styles)
   }, [rows, st])
@@ -56,13 +58,13 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
   const itTable = useMemo<Table | null>(() => {
     if (!well || !its.length) return null
     return tableOf('adapt-loop-iters', 'Итерации, скв. ' + well,
-      [['Итерация', 'number', 0], ['WPIMULT (итого)', 'number', 4], ['D-фактор', 'text'], ['Ошибка по цели прогона, %', 'number', 1],
+      [['Итерация', 'number', 0], ['Поправка WPIMULT', 'number', 4], ['D-фактор', 'text'], ['Ошибка по цели прогона, %', 'number', 1],
         ['ΔP² по замерам, %', 'number', 1], ['ΔP² по кривой, %', 'number', 1], ['Цель', 'text'], ['Pпл модели − ГДИ, бар', 'number', 1], ['Источник', 'text']],
-      its.map(it => {
+      its.filter(it => it.wells[well]).map(it => {
         const w = it.wells[well], m = it.mults[well]
         return [it.k, m ? m.inc : null, m?.d === null || m?.d === undefined ? '—' : m.d.toExponential(2), w?.err ?? null,
           w?.err_dp2 ?? null, w?.err_curve ?? null, w ? (w.target_used === 'curve' ? 'Кривая A и B' : 'Режимные точки') : '',
-          w?.p_res_gap ?? null, m?.source || (it.k === 0 ? 'без мультов' : '')]
+          w?.p_res_gap ?? null, m?.source || (it.k === 0 ? 'исходная модель' : '')]
       }))
   }, [its, well])
 
@@ -143,6 +145,15 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
         <p className="muted small">Откат записывает wpimult_wdfac_loop.inc выбранной итерации в рабочую папку и обновляет журнал мультов; историю итераций не стирает. Include вставляете в модель вы.</p>
         {reason && <p className="muted small">{its[0]?.wells[well]?.calibration_target === 'curve'
           ? 'Цель после базового прогона — кривая A и B. ' : 'Цель — режимные точки. '}{reason}</p>}
+        {baselineMults && <div className="note">
+          <strong>Исходное расписание на дату ГДИ</strong>
+          <div>WPIMULT {baselineMults.pi_min === baselineMults.pi_max ? fmt(baselineMults.pi_min, 6)
+            : fmt(baselineMults.pi_min, 6) + ' … ' + fmt(baselineMults.pi_max, 6)}
+            {' · WDFAC '}{baselineMults.dfac.toExponential(3)}</div>
+          {baselineMults.reset && <div>Последнее переопределение соединений {baselineMults.reset.slice(0, 10)}</div>}
+          {baselineMults.unsupported && <div>Для {baselineMults.unsupported} значения по соединениям недоступны.</div>}
+        </div>}
+        {st.stopped?.[well] && <p className="note">{st.stopped[well]}</p>}
         <Tables scope="adapt-loop-iters" tables={[itTable]} />
         {Array.from(new Set(its.flatMap(it => it.wells[well]?.phase_notes ?? []))).map(note => <p key={note} className="muted small">{note}</p>)}
         <div className="adapt-charts">

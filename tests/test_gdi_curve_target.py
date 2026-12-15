@@ -58,7 +58,7 @@ def test_curve_target_runs_after_baseline_and_leaves_smooth_study_on_points(adap
     make_model(root)
     work = tmp_path / 'work'
     config = Config.load(None, gdi_file='x', wbp_units='bar', bhp_units='bar', q_units='m3/day', from_date='01.01.1900')
-    settings = al.LoopSettings(target='auto_curve', max_iter=2, stall_stop=adaptive)
+    settings = al.LoopSettings(target='auto_curve', max_iter=2, stall_stop=adaptive, early_stop_pct=2 if adaptive else 0)
     noisy, clean = studies = examples()
     starting_bhp = noisy.bhp.copy()
     observed_formula = {}
@@ -121,13 +121,15 @@ def test_curve_target_runs_after_baseline_and_leaves_smooth_study_on_points(adap
         best_k = result['dates'][0]['results']['W1']['k']
         state = json.loads((work / f'loop_{START:%Y-%m-%d}.json').read_text())
     assert len(actual_schedules) == (2 if adaptive else 3)
-    assert all(schedule == actual_schedules[0] for schedule in actual_schedules)
+    assert actual_schedules[0] == actual_schedules[1]
+    if not adaptive:
+        assert actual_schedules[2] == [(well, q) for well, q in actual_schedules[0] if well == 'W1']
     base, first = [iteration['wells'] for iteration in state['iterations'][:2]]
     assert base['W1']['target_used'] == 'points'
     assert base['W1']['err'] > 0 and base['W1']['err_curve'] == pytest.approx(35)
     assert first['W1']['target_used'] == 'curve' and first['W1']['err'] == pytest.approx(0, abs=1e-8)
     if adaptive:
-        assert 'точностью' in state['stopped']['W1']
+        assert 'Достигнута цель' in state['stopped']['W1']
     else:
         last = state['iterations'][2]['wells']
         assert first['W1']['err_dp2'] > last['W1']['err_dp2']

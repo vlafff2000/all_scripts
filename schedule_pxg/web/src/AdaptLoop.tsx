@@ -11,7 +11,7 @@ const METRIC: Record<string, string> = { regimes: 'депрессия по ре�
 /** Шаг 7 вкладки «Адаптация по ГДИ»: автоцикл по тестовому прогону модели (подбор → прогон tNavigator → чтение → порог). Решение за инженером. */
 export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest; wells: string[]; kit: string }) {
   const [info, setInfo] = useState<LoopInfo | null>(null)
-  const [o, setO] = useState<Partial<LoopOpts>>({ threshold_pct: 10, max_iter: 3, metric: 'dp2' })
+  const [o, setO] = useState<Partial<LoopOpts>>({ threshold_pct: 10, early_stop_pct: 2, max_iter: 3, metric: 'dp2' })
   const [id, setId] = useState('')
   const [st, setSt] = useState<LoopState | null>(null)
   const [bs, setBs] = useState<BatchState | null>(null)
@@ -88,7 +88,8 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
         <li>Модель: <b>{eff.model || 'не найдена'}</b>{!o.model && d?.model ? ' (определена в проекте)' : ''}</li>
         <li>tNavigator: <b>{eff.exe || (info?.search.status === 'running' ? 'поиск выполняется' : 'не найден')}</b></li>
         <li>Рабочая папка: <b>{eff.workdir}</b>{d?.work_exists ? ' (копия результатов уже есть)' : d?.results_gb ? ' (один раз скопируются результаты модели ≈ ' + fmt(d.results_gb, 0) + ' ГБ' + (d.free_gb !== null && d.free_gb !== undefined ? ', свободно ' + fmt(d.free_gb, 0) + ' ГБ' : '') + ')' : ''}</li>
-        <li>Порог ошибки: {fmt(Number(o.threshold_pct), 1)} %</li>
+        <li>Цель ранней остановки {fmt(Number(o.early_stop_pct ?? 2), 1)} %</li>
+        <li>Порог приёмки: {fmt(Number(o.threshold_pct), 1)} %</li>
       </ul>
       <div className="row">
         <label>Режим прогона <select disabled={running} value={mode} onChange={e => upd('run_mode', e.target.value as LoopOpts['run_mode'])}>
@@ -172,7 +173,11 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
           <button disabled={busy} onClick={() => guard(async () => { const f = await pickFolder(eff.workdir); if (f) upd('workdir', f) })}>Выбрать папку…</button>
         </div>
         <div className="row">
-          <label>Порог, %<input style={{ width: 70 }} value={o.threshold_pct ?? ''} onChange={e => upd('threshold_pct', e.target.value as unknown as number)} /></label>
+          <label>Порог приёмки, %<input style={{ width: 70 }} value={o.threshold_pct ?? ''} onChange={e => upd('threshold_pct', e.target.value as unknown as number)} /></label>
+          <label title="Когда ошибка достигает этой цели, скважину исключают из следующих итераций. Более строгий порог приёмки скважины имеет приоритет.">Цель ранней остановки, %
+            <input type="number" min={0} step="any" style={{ width: 70 }} value={o.early_stop_pct ?? 2}
+              onChange={e => upd('early_stop_pct', e.target.value as unknown as number)} />
+          </label>
           <label>Максимум повторов после базового прогона<input style={{ width: 70 }} value={o.max_iter ?? ''} onChange={e => upd('max_iter', e.target.value as unknown as number)} /></label>
           <label>Мера для режимных точек<select value={o.metric} onChange={e => upd('metric', e.target.value as 'regimes' | 'dp2')}>
             {Object.entries(METRIC).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
@@ -212,7 +217,7 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
           <label>Одна дата для всех мультов <input type="date" value={incDate} onChange={e => setIncDate(e.target.value)} /></label>
           <button disabled={busy || !incDate} onClick={() => write(0, incDate)}>Записать include на одну дату</button>
         </div>
-        <p className="muted small">Все подобранные мульты одним блоком на выбранную дату: настройка действует весь период адаптации, а не только с даты своего ГДИ. Мульты итоговые от базовой модели, поэтому не накапливаются.</p>
+        <p className="muted small">Выбранная дата задаёт начало применения поправок. Ставьте каждый блок после исходных команд этой даты. Дополнительные блоки восстанавливают WPIMULT после реперфорации.</p>
       </>}
       <h3>Подтверждение по каждому исследованию ГДИ</h3>
       <p className="muted small">По каждому исследованию видно, был ли прогон и уложилась ли ошибка по выбранной цели в порог. Подтверждение доступно и во время расчёта.</p>
@@ -225,7 +230,7 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
           ['Ошибка, %', 'number', 1], ['Порог, %', 'number', 1], ['Итерация', 'number', 0], ['Мульт', 'number', 3], ['Режимов', 'number', 0], ['Причина', 'text']],
           ver.rows.map(r => [r.well, r.date, r.date_orig, r.ran_on_model ? 'да' : 'нет', r.status, r.err_pct, r.threshold_pct, r.iteration, r.pi_mult, r.regimes.length || null, r.reason]))]} />
         <h4>Давления и дебит по режимам: ГДИ и модель до и после настройки</h4>
-        <p className="muted small">Давления абсолютные, бар; дебит, м³/сут. «До» - прогон модели без мультов (его нет, если исследование принято по формуле без прогона); «после» - лучший прогон. Прочерк: значения нет, а не ноль.</p>
+        <p className="muted small">Давления абсолютные, бар; дебит, м³/сут. «До» - прогон исходной модели с действующими коэффициентами из расписания (его нет, если исследование принято по формуле без прогона); «после» - лучший прогон. Прочерк: значения нет, а не ноль.</p>
         <Tables scope="adapt-regimes" tables={[tableOf('adapt-regimes', 'Давления и дебит по режимам', [['Скважина', 'text'], ['Дата ГДИ', 'text'], ['Режим', 'number', 0], ['Дебит, м³/сут', 'number', 1],
           ['Pпл ГДИ, бар', 'number', 2], ['Pзаб ГДИ, бар', 'number', 2], ['Депрессия ГДИ, бар', 'number', 2],
           ['Pпл модели до, бар', 'number', 2], ['Pзаб модели до, бар', 'number', 2], ['Депрессия модели до, бар', 'number', 2],
