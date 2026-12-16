@@ -39,7 +39,8 @@ def workbook(states, *, macros=False):
                'Ошибка депрессии, %', 'Pпл модели − ГДИ, бар', 'WPIMULT', 'D-фактор',
                'A ГДИ', 'B ГДИ', 'A модели', 'B модели', 'Порог, %', 'Источник', 'Режимы', 'Единица Q',
                'Цель прогона', 'Ошибка ΔP² к кривой, %', 'Обоснование цели',
-               'Исходный WPIMULT мин.', 'Исходный WPIMULT макс.', 'Исходный WDFAC', 'Дата переопределения соединений']
+               'Исходный WPIMULT мин.', 'Исходный WPIMULT макс.', 'Исходный WDFAC', 'Дата переопределения соединений',
+               'Поправка скина', 'Исходный скин мин.', 'Исходный скин макс.']
     data.write_row(0, 0, columns, header)
     table = wb.add_worksheet('Все итерации')
     table.write_row(0, 0, columns + ['Полные данные прогона'], header)
@@ -55,7 +56,7 @@ def workbook(states, *, macros=False):
                       json.dumps({'q': w.get('q'), 'dep_gdi': w.get('dep_gdi'), 'dep_model': w.get('dep_model')}, ensure_ascii=False),
                       w.get('ab_q_scale', 1000), 'Кривая A и B' if w.get('target_used') == 'curve' else 'Режимные точки',
                       w.get('err_curve'), w.get('target_reason'), original.get('pi_min'), original.get('pi_max'),
-                      original.get('dfac'), original.get('reset')]
+                      original.get('dfac'), original.get('reset'), m.get('skin_delta'), original.get('skin_min'), original.get('skin_max')]
             for k, value in enumerate(values):
                 if value is not None and (not isinstance(value, float) or math.isfinite(value)):
                     data.write(1 + i * block + j, k, value)
@@ -77,6 +78,7 @@ def workbook(states, *, macros=False):
     ws.set_column('D:D', 18)
     ws.set_column('E:G', 19)
     ws.set_column('H:H', 30)
+    ws.set_column('K:K', 19)
     ws.set_row(0, 36)
     ws.set_row(2, 32)
     ws.write('A1', 'Исследование', header)
@@ -94,12 +96,13 @@ def workbook(states, *, macros=False):
                               'input_title': 'Итерация', 'input_message': 'Выберите номер прогона'})
     ws.write_row('A5', ['Итерация', 'Ошибка, %', 'Порог, %', 'WPIMULT', 'D-фактор',
                          'Ошибка ΔP², %', 'Pпл разница, бар', 'Источник'], header)
+    ws.write('K5', 'Поправка скина', header)
     ws.write_formula('I1', f'=IFERROR(MATCH(B1,Выбор!$A$1:$A${len(labels)},0),1)', None, 1)
     ws.set_column('I:J', 16, None, {'hidden': True})
     ws.write_formula('J1', f'=IF(COUNTIF(A6:A{block+5},B3)>0,B3,A6)', None, int(studies[0][2][-1].get('k', 0)))
     for j in range(block):
         index = f'2+($I$1-1)*{block}+{j}'
-        for col, source in enumerate(['C', 'E', 'O', 'I', 'J', 'F', 'H', 'P']):
+        for col, source in enumerate(['C', 'E', 'O', 'I', 'J', 'F', 'H', 'P', 'Z']):
             formula = f'=IFERROR(IF(ISBLANK(INDEX(Данные!{source}:{source},{index})),"",INDEX(Данные!{source}:{source},{index})),"")'
             first_iterations = studies[0][2]
             initial = ''
@@ -108,10 +111,11 @@ def workbook(states, *, macros=False):
                 result = current['wells'][studies[0][0]]
                 mult = (current.get('mults') or {}).get(studies[0][0]) or {}
                 initial = [current.get('k'), result.get('err'), studies[0][3], mult.get('inc'),
-                           mult.get('d'), result.get('err_dp2'), result.get('p_res_gap'), mult.get('source')][col]
+                           mult.get('d'), result.get('err_dp2'), result.get('p_res_gap'), mult.get('source'), mult.get('skin_delta')][col]
                 if initial is None or isinstance(initial, float) and not math.isfinite(initial):
                     initial = ''
-            ws.write_formula(j + 5, col, formula, number if 0 <= col <= 6 else None, initial)
+            target_col = 10 if source == 'Z' else col
+            ws.write_formula(j + 5, target_col, formula, number if col != 7 else None, initial)
     ws.conditional_format(5, 0, block + 4, 6, {'type': 'formula', 'criteria': '=AND(ISNUMBER(A6),A6<>0,ABS(A6)<0.0005)', 'format': small_number})
     ws.freeze_panes(5, 0)
     ws.set_zoom(85)

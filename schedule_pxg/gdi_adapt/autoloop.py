@@ -54,6 +54,9 @@ class LoopSettings:
     work_steps: int = 1                         # число расчётных шагов внутри одного режима
     rest_min: float = 30.0                      # остановка после каждого режима, мин
     target: str = 'points'                      # points | auto_curve
+    tune_skin: bool = False
+    skin_min: float = -5.0
+    skin_max: float = 5.0
     curve_dev_pct: float = 5.0                   # максимальное отклонение точки от A·Q+B·Q² для переключения
 
     def thr(self, w: str) -> float:
@@ -234,45 +237,78 @@ def response_correction(pair, row, history, settings, bounds, damping=1.0, initi
     if not settings.tune_d:
         return fallback
 
+    skin_bounds = pair.get('skin_bounds')
+    parameters = 3 if skin_bounds else 2
+
+    if skin_bounds:
+        curve = row.get('target_used') == 'curve'
+        model_field = 'dep_model' if settings.metric == 'regimes' and not curve else 'dp2_model'
+        target_field = ('dp2_curve' if curve else 'dep_gdi' if model_field == 'dep_model' else 'dp2_gdi')
+        targets = row.get(target_field) or ()
+        if len(targets) < 3:
+            return fallback
+    else:
+        targets = (row.get('a_gdi'), row.get('b_gdi'))
+
     def vector(mult, result):
-        values = (mult.get('inc'), mult.get('d'), result.get('a_model'), result.get('b_model'))
-        if any(v is None or not np.isfinite(v) or v <= 0 for v in values):
+        parameters = (mult.get('inc'), mult.get('d'))
+        if skin_bounds:
+            if mult.get('skin_cells') != pair['skin_cells']:
+                return None
+            observed = result.get(model_field) or ()
+        else:
+            observed = (result.get('a_model'), result.get('b_model'))
+        values = (*parameters, *observed)
+        if len(observed) != len(targets) or any(v is None or not np.isfinite(v) or v <= 0 for v in values):
             return None
-        return np.log(np.asarray(values, dtype=float))
+        values = np.log(np.asarray(values, dtype=float))
+        if skin_bounds:
+            values = np.insert(values, 2, mult['skin_delta'] / 5.0)
+        return values
 
     base = vector(pair, row)
-    targets = (row.get('a_gdi'), row.get('b_gdi'))
     if base is None or any(v is None or not np.isfinite(v) or v <= 0 for v in targets):
         return fallback
     differences = []
     for old_pair, old_row in history:
         old = vector(old_pair, old_row)
-        if old is not None and np.linalg.norm(old[:2] - base[:2]) > 1e-5:
+        if old is not None and np.linalg.norm(old[:parameters] - base[:parameters]) > 1e-5:
             differences.append(old - base)
-    if len(differences) < 2:
+    if len(differences) < parameters:
         return fallback
     delta = np.asarray(differences)
-    design = delta[:, :2]
-    if np.linalg.matrix_rank(design, tol=1e-4) < 2 or np.linalg.cond(design) > 100:
+    design = delta[:, :parameters]
+    if np.linalg.matrix_rank(design, tol=1e-4) < parameters or np.linalg.cond(design) > 100:
         return fallback
-    jacobian, *_ = np.linalg.lstsq(design, delta[:, 2:], rcond=None)
+    jacobian, *_ = np.linalg.lstsq(design, delta[:, parameters:], rcond=None)
     jacobian = jacobian.T
-    if np.linalg.cond(jacobian) > 100:
+    if not skin_bounds and np.linalg.cond(jacobian) > 100:
         return fallback
-    step = np.linalg.solve(jacobian, np.log(np.asarray(targets)) - base[2:])
+    residual = np.log(np.asarray(targets)) - base[parameters:]
+    if skin_bounds:
+        # Согласуем депрессии по всем режимам. Регуляризация ограничивает шаг
+        # при близких откликах скина и множителя продуктивности.
+        step, *_ = np.linalg.lstsq(
+            np.vstack((jacobian, 0.05 * np.eye(parameters))),
+            np.r_[residual, np.zeros(parameters)], rcond=None)
+    else:
+        step = np.linalg.solve(jacobian, residual)
     if not np.isfinite(step).all():
         return fallback
     limit = math.log(settings.step_limit)
     step = np.clip(step * damping, -limit, limit)
     (lo, hi), (d_lo, d_hi) = bounds
-    return dict(pair, inc=float(np.clip(pair['inc'] * math.exp(step[0]), lo, hi)),
-                d=float(np.clip(pair['d'] * math.exp(step[1]), d_lo, d_hi)))
+    candidate = dict(pair, inc=float(np.clip(pair['inc'] * math.exp(step[0]), lo, hi)),
+                     d=float(np.clip(pair['d'] * math.exp(step[1]), d_lo, d_hi)))
+    if skin_bounds:
+        candidate['skin_delta'] = float(np.clip(pair['skin_delta'] + 5.0 * step[2], *skin_bounds))
+    return candidate
 
 
 def pair_key(pair):
     """Точность записи мультов в расписание."""
     d = pair.get('d')
-    return format(pair['inc'], '.8g'), None if d is None else format(d, '.8e')
+    return format(pair['inc'], '.8g'), None if d is None else format(d, '.8e'), format(pair.get('skin_delta', 0.0), '.8g')
 
 
 def stop_by_response(samples, settings, acceptance=float('inf')):
@@ -309,6 +345,11 @@ def explore_pair(best, tried, bounds):
     (lo, hi), (dlo, dhi) = bounds
     for step in (0.05, 0.02, 0.01, 0.005, 0.001, 0.0001):
         for direction in (1, -1):
+            if best.get('skin_bounds'):
+                skin = float(np.clip(best['skin_delta'] + direction * 5.0 * step, *best['skin_bounds']))
+                pair = dict(best, skin_delta=skin)
+                if pair_key(pair) not in tried:
+                    return pair
             pair = dict(best, inc=float(np.clip(best['inc'] * (1 + direction * step), lo, hi)))
             if pair_key(pair) not in tried:
                 return pair
@@ -331,6 +372,33 @@ def _start_d(snap) -> Optional[float]:
         return None
 
 
+def fit_start(gdi, snap, pvt, cfg, settings, schedule_pi=None, skin_snap=None):
+    """Формульный старт и метаданные пробы для записи абсолютных CSKIN."""
+    notes = []
+    use_skin = False
+    if settings.tune_skin:
+        # Снимки из калькулятора могут не содержать адресов соединений и
+        # включают геометрический радиус, тогда как RSM даёт эффективный CTFAC.
+        connections = [' '.join(cell.split()) for cell in getattr(skin_snap, 'connections', ())]
+        if connections and set(connections) <= (schedule_pi or {}).keys():
+            scale = np.array([schedule_pi[cell] for cell in connections])
+            if np.isfinite(scale).all() and (scale > 0).all():
+                # 2πβ·KH/CTFAC даёт знаменатель, поделённый на исходный WPIMULT.
+                # Приводим поправку скина к тому же масштабу.
+                skin_snap.skin_scale = 1.0 / scale
+                use_skin = True
+        if not use_skin:
+            notes.append('Скин не подбирался. Нужны данные RSM и соответствующие им соединения COMPDAT.')
+    bounds = (settings.skin_min, settings.skin_max) if use_skin else None
+    fit = (adapt_well(gdi, skin_snap, pvt, cfg, skin_bounds=bounds) if use_skin
+           else adapt_well(gdi, snap, pvt, cfg))
+    pair = {'inc': float(fit.pi_mult), 'd': float(fit.d), 'source': 'ГДМ (формула)',
+            'problems': list(fit.problems), 'notes': [*fit.notes, *notes]}
+    if getattr(fit, 'skin_bounds', None):
+        pair.update(skin_delta=fit.skin_delta, skin_bounds=list(fit.skin_bounds), skin_cells=list(connections))
+    return pair
+
+
 class AutoLoop:
     def __init__(self, model_data: str, workdir: str, runner: Runner, gdis: Sequence[GDI], cfg, pvt, settings: Optional[LoopSettings] = None,
                  restart: Optional[int] = None, journal: Optional[MultJournal] = None, on_update: Optional[Callable[[dict], None]] = None,
@@ -351,6 +419,9 @@ class AutoLoop:
                       'stop_reason': '', 'started': 0.0,
                       'thresholds': {w: self.st.thr(w) for w in self.gdis}, 'metric': self.st.metric, 'noise_tol_pct': self.st.noise_tol_pct}
         self.snapshots: dict = dict(snapshots or {})
+        self.skin_snaps = {}
+        self.schedule_events = []
+        self.schedule_pi = {}
         self.tag = tag
         self.phase_cells = None
         if getattr(pvt, 'source', None):
@@ -399,8 +470,13 @@ class AutoLoop:
         regimes = {w: [float(x) for x in g.q] for w, g in self.gdis.items()
                    if w not in self.finished_wells}
         rows = [(w, m['inc'], m.get('d')) for w, m in (mults or {}).items()] or None
+        extra_lines = []
+        if any(m.get('skin_delta') for m in (mults or {}).values()):
+            changes = {(self.start, w): m for w, m in mults.items()}
+            extra_lines = schedule_mults.correction_blocks(self.schedule_events, changes, until=self.start).get(self.start, [])
+            rows = None
         case = cb.build_case(self.model_data, self.workdir, self.start, regimes, rows, name='test', step_days=self.st.step_days,
-                             work_min=self.st.work_min, rest_min=self.st.rest_min, work_steps=self.st.work_steps)
+                             work_min=self.st.work_min, rest_min=self.st.rest_min, work_steps=self.st.work_steps, extra_lines=extra_lines)
         rsm = self.runner.run(case, self.restart, label, self.cancel)
         series = parse_rsm(rsm)
         msd = case['model_start']
@@ -425,9 +501,11 @@ class AutoLoop:
                     self.targets[w] = curve_target.choose(g, self.st, self.cfg.ab_q_units, not issues)
                 curve_target.score(wells[w], g, self.targets[w], self.cfg.ab_q_units, k, not issues)
         if k == 0:
-            for w in self.gdis.keys() - self.snapshots.keys():
+            for w in self.gdis.keys() if self.st.tune_skin else self.gdis.keys() - self.snapshots.keys():
                 try:
-                    self.snapshots[w] = rr.snapshot_with_fallback(series, w, t0, [r['t'] for r in mr.get(w, [])])
+                    sim_snapshot = rr.snapshot_with_fallback(series, w, t0, [r['t'] for r in mr.get(w, [])])
+                    self.snapshots.setdefault(w, sim_snapshot)
+                    self.skin_snaps[w] = sim_snapshot
                 except ValueError as e:
                     wells[w]['snapshot_error'] = str(e)
                     self.state.setdefault('snapshot_errors', {})[w] = str(e)
@@ -458,8 +536,12 @@ class AutoLoop:
             try:
                 if self.phase_cells is not None:
                     self.phase_cells.attach(snap, g, self.cfg)
+                skin_snap = self.skin_snaps.get(w)
+                if self.st.tune_skin and self.phase_cells is not None and skin_snap is not None and skin_snap is not snap:
+                    self.phase_cells.attach(skin_snap, g, self.cfg)
                 target = self.targets.get(w, curve_target.Target())
-                r = adapt_well(target.for_fit(g, self.cfg.ab_q_units), snap, self.pvt, self.cfg)
+                out[w] = fit_start(target.for_fit(g, self.cfg.ab_q_units), snap, self.pvt, self.cfg, self.st,
+                                   self.schedule_pi.get((self.start, w)), skin_snap)
             except PhaseMismatch as e:
                 self.state.setdefault('skipped', {})[w] = str(e)
                 continue
@@ -468,7 +550,6 @@ class AutoLoop:
                 self.state.setdefault('skipped', {})[w] = 'формула не нашла мульт (%s): подбор на модели с мульта 1,0' % e
                 out[w] = {'inc': 1.0, 'd': None, 'source': 'старт с мульта 1,0 (формула не нашла мульт)', 'problems': [str(e)]}
                 continue
-            out[w] = {'inc': float(r.pi_mult), 'd': float(r.d), 'source': 'ГДМ (формула)', 'problems': list(r.problems), 'notes': list(r.notes)}
         return out
 
     # ---------- цикл ----------
@@ -484,9 +565,13 @@ class AutoLoop:
         damp: Dict[str, float] = {}                                  # доверительный шаг: после неудачи вдвое меньше
         try:
             original = self.originals
+            studies = [(self.start, w) for w in self.gdis]
+            if self.st.tune_skin:
+                self.schedule_events = list(schedule_mults.read_events(self.model_data))
+                self.schedule_pi = schedule_mults.skin_connections(self.schedule_events, studies)
             if original is None:
-                original = schedule_mults.baseline(schedule_mults.read_events(self.model_data),
-                                                   [(self.start, w) for w in self.gdis])
+                events = self.schedule_events if self.st.tune_skin else schedule_mults.read_events(self.model_data)
+                original = schedule_mults.baseline(events, studies)
             its.append(self._iteration(0, None, 'исходная модель'))
             for w, row in its[0]['wells'].items():
                 row['schedule_mults'] = original[self.start, w]
@@ -642,7 +727,7 @@ class AutoLoop:
             it = self.best(w)
             if it:
                 m = it['mults'][w]
-                self.journal.add(SimpleNamespace(wname=w, date=self.start, pi_mult=m['inc'], d=m.get('d')), state='base',
+                self.journal.add(SimpleNamespace(wname=w, date=self.start, pi_mult=m['inc'], d=m.get('d'), skin_delta=m.get('skin_delta'), skin_cells=m.get('skin_cells')), state='base',
                                  note=f'автоцикл, итерация {it["k"]}, ошибка {it["wells"][w]["err"]:.1f} %')
 
     def rollback(self, k: int) -> Dict[str, dict]:
@@ -652,7 +737,7 @@ class AutoLoop:
             raise ValueError(f'нет итерации {k}')
         if self.journal is not None:
             for w, m in it['mults'].items():
-                self.journal.add(SimpleNamespace(wname=w, date=self.start, pi_mult=m['inc'], d=m.get('d')), state='base',
+                self.journal.add(SimpleNamespace(wname=w, date=self.start, pi_mult=m['inc'], d=m.get('d'), skin_delta=m.get('skin_delta'), skin_cells=m.get('skin_cells')), state='base',
                                  note=f'откат на итерацию {k}')
         return it['mults']
 
@@ -705,7 +790,7 @@ class AutoBatch:
                  accept_formula: bool = False, on_update: Optional[Callable[[dict], None]] = None):
         self.model_data, self.workdir, self.runner, self.cfg, self.pvt = model_data, workdir, runner, cfg, pvt
         self.st, self.restart, self.journal, self.snapshots = settings or LoopSettings(), restart, journal, snapshots
-        self.accept_formula, self.on_update = accept_formula and self.st.target == 'points', on_update
+        self.accept_formula, self.on_update = accept_formula and self.st.target == 'points' and not self.st.tune_skin, on_update
         self.phase_cells = None
         if self.accept_formula and getattr(pvt, 'source', None):
             from .model_phases import ModelCells

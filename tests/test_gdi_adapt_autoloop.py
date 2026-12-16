@@ -122,6 +122,28 @@ class TestLoop(unittest.TestCase):
         self.assertAlmostEqual(lp.journal.total('W1'), TRUE_M['W1'], delta=0.15)                # журнал: лучший итог
         self.assertTrue(os.path.exists(os.path.join(self.tmp.name, 'work', 'loop.json')))
 
+    def test_trial_schedule_writes_skin_for_connected_cells(self):
+        path = os.path.join(self.src, 'sch_a.inc')
+        with open(path, encoding='utf-8') as stream:
+            original = stream.read()
+        with open(path, 'w', encoding='utf-8') as stream:
+            stream.write(original + "COMPDAT\n'W1' 1 1 1 2 OPEN 4* 2 /\n/\n")
+        loop = self.loop(tune_skin=True, max_iter=1)
+        loop.schedule_events = list(al.schedule_mults.read_events(self.data))
+        run = loop.runner.run
+
+        def inspect(case, restart, label, cancel):
+            with open(case['include'], encoding='utf-8') as stream:
+                schedule = stream.read()
+            self.assertIn("CSKIN\n'W1' 1 1 2 2 1.25 /", schedule)
+            self.assertNotIn("'W1' 1 1 1 1 1.25 /", schedule)
+            return run(case, restart, label, cancel)
+
+        loop.runner.run = inspect
+        trial = dict(inc=1.5, d=3e-5, skin_cells=['1 1 2'], skin_delta=-0.75)
+        out = loop._iteration(1, {'W1': trial}, 'проба скина')
+        self.assertEqual(out['mults']['W1']['skin_delta'], -0.75)
+
     def test_bad_steps_return_to_best_and_keep_trying_above_acceptance(self):
         # Шаг после ухудшения считается от лучшей пары; старая настройка остановки по застою не сокращает подбор.
         orig = al.next_mult

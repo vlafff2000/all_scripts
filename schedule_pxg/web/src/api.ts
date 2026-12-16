@@ -456,9 +456,10 @@ export interface LoopOpts {
   batch: boolean; snapshots: string; accept_formula: boolean; gpu: boolean
   run_mode: "dates" | "intervals" | "full"; manual_group: boolean; work_min: number; rest_min: number
   target: 'points' | 'auto_curve'; curve_dev_pct: number
+  tune_skin: boolean; skin_min: number; skin_max: number
 }
 export interface LoopWell {
-  schedule_mults?: { pi_min: number | null; pi_max: number | null; dfac: number; reset: string | null; unsupported: string | null }
+  schedule_mults?: { pi_min: number | null; pi_max: number | null; dfac: number; skin_min?: number | null; skin_max?: number | null; reset: string | null; unsupported: string | null }
   err: number | null; err_dep: number | null; err_dp2: number | null; p_res_gap: number | null; e: number | null
   dep_model: (number | null)[]; dep_gdi: (number | null)[]; q: number[]; a_model: number | null; b_model: number | null; a_gdi: number | null; b_gdi: number | null
   dp2_gdi?: (number | null)[]; dp2_model?: (number | null)[]; q_model?: (number | null)[]
@@ -468,7 +469,7 @@ export interface LoopWell {
   calibration_target?: 'points' | 'curve'; target_used?: 'points' | 'curve'; target_reason?: string
   ab_q_scale?: number; snapshot_error?: string; phase_notes?: string[]
 }
-export interface LoopMult { inc: number; d: number | null; source?: string; problems?: string[] }
+export interface LoopMult { inc: number; d: number | null; source?: string; problems?: string[]; notes?: string[]; skin_delta?: number; skin_bounds?: [number, number] }
 export interface LoopStep {
   mode: number; step: number; phase: 'work' | 'rest'; start: string; end: string; q: number; sample: boolean
 }
@@ -497,10 +498,10 @@ export const getLoopExecutables = () => call<ExecutableSearch>('/api/adapt/loop/
 export const controlLoopExecutables = (action: 'start' | 'stop') => call<ExecutableSearch>('/api/adapt/loop/executables', post({ action }))
 export const startLoop = (b: AdaptRequest, loop: Partial<LoopOpts>) => call<{ id: string }>('/api/adapt/loop/start', post({ ...b, loop }))
 export interface BatchDate { date: string; wells: string[]; status: 'queued' | 'running' | 'done' | 'accepted' | 'skipped' | 'failed'; runs: number; message?: string
-  results: Record<string, { err: number | null; inc: number; d: number | null; k: number; source: string }> }
-export interface BatchState extends RestartStatus { thresholds?: Record<string, number>; manual_pending?: { date: string; well: string; inc: number; d: number | null }[]; id: string; status: LoopState['status']; message: string; stop_reason: string; dates: BatchDate[] }
+  results: Record<string, LoopMult & { err: number | null; k: number }> }
+export interface BatchState extends RestartStatus { thresholds?: Record<string, number>; manual_pending?: (LoopMult & { date: string; well: string })[]; id: string; status: LoopState['status']; message: string; stop_reason: string; dates: BatchDate[] }
 export const getLoopStatus = (id: string, date = '') => call<LoopState & Partial<BatchState>>('/api/adapt/loop/status?' + new URLSearchParams(date ? { id, date } : { id }))
-export const submitLoopMultipliers = (id: string, rows: { date: string; well: string; inc: number; d: number }[]) =>
+export const submitLoopMultipliers = (id: string, rows: { date: string; well: string; inc: number; d: number; skin_delta?: number }[]) =>
   call<{ ok: boolean }>('/api/adapt/loop/manual', post({ id, rows }))
 export const stopLoop = (id: string) => call<{ ok: boolean }>('/api/adapt/loop/stop', post({ id }))
 export const loopInclude = (id: string, k: number, out: string, date = '') => call<{ path: string; wells: number }>('/api/adapt/loop/include', post({ id, k, out, date }))

@@ -120,7 +120,7 @@ def test_group_batch_continues_after_threshold(tmp_path, monkeypatch, manual, re
     used = []
     def adapt(gdi, snapshot, *_args):
         used.append((gdi.wname, snapshot.source, snapshot.attached))
-        return SimpleNamespace(pi_mult=2, d=3)
+        return SimpleNamespace(pi_mult=2, d=3, notes=[], problems=[])
     monkeypatch.setattr(grouped.al, 'adapt_well', adapt)
     def model_regimes(series, steps, model_start):
         well = steps[0].well

@@ -623,3 +623,19 @@ class TestStepSelection(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_skin_fit_can_match_curve_when_wpimult_is_constrained():
+    pvt = PVT.from_csv(PVT_FILE)
+    snap = synthetic_snapshot(n=3)
+    snap.skin_scale = np.array([0.75, 1.0, 1.25])
+    flow = ph.Inflow(snap, pvt, 'p-p')
+    dp = np.array([0.6, 1.2, 2.0, 3.0, 4.0])
+    q = flow.rate(dp, 1.0, 2e-5, 2.5)
+    assert np.all(q < flow.rate(dp, 1.0, 2e-5))
+    gdi = GDI('T', datetime(2025, 1, 1), np.full(len(dp), snap.wbp), snap.wbp - dp, q, np.nan, np.nan)
+    cfg = make_cfg(strategy='dp', pi_mult_bounds=(0.99, 1.01))
+    fit = adapt_well(gdi, snap, pvt, cfg, skin_bounds=(-10.0, 5.0))
+    assert 2.3 < fit.skin_delta < 2.7
+    assert fit.mape < 0.1
+    assert np.all(flow.denum + fit.skin_bounds[0] * snap.skin_scale > 0)

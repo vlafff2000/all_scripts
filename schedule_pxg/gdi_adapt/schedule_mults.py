@@ -10,7 +10,7 @@ from . import case_build as cb
 from .data_patch import _date, _keywords
 
 _COMMANDS = {'DATES', 'TIME', 'TSTEP', 'WELSPECS', 'COMPDAT', 'COMPDATMD', 'COMPDATL', 'COMPDATM',
-             'WPIMULT', 'WPIMULTL', 'WDFAC'}
+             'WPIMULT', 'WPIMULTL', 'WDFAC', 'CSKIN'}
 _TOKEN = re.compile(r"""'[^']*'|"[^"]*"|/|[^\s/]+""")
 
 
@@ -86,6 +86,8 @@ class WellSchedule:
     def __init__(self):
         self.ij = None
         self.pi = {}
+        self.skin = {}
+        self.changed_skin = set()
         self.applied = {}
         self.target = 1.0
         self.d = 0.0
@@ -115,6 +117,16 @@ class WellSchedule:
                 if cell in self.pi:
                     self.reset = when
                 self.pi[cell] = self.applied[cell] = 1.0
+                self.skin[cell] = _number(args[9]) if len(args) > 9 and args[9] else 0.0
+                self.changed_skin.discard(cell)
+        elif key == 'CSKIN':
+            i, j, first, last, value = (args + [None] * 5)[:5]
+            i, j, first, last = (int(v or 0) for v in (i, j, first, last))
+            for cell in self.skin:
+                a, b, k = cell
+                if (not i or a == i) and (not j or b == j) and (not first or k >= first) and (not last or k <= last):
+                    self.skin[cell] = _number(value) if value else 0.0
+                    self.changed_skin.discard(cell)
         elif key == 'WPIMULT' and args and args[0]:
             factor = _number(args[0])
             scope = [int(x) if x else 0 for x in args[1:6]]
@@ -139,6 +151,8 @@ class WellSchedule:
     def summary(self):
         values = list(self.pi.values()) or [self.unspecified_pi]
         return dict(pi_min=None if self.unsupported else min(values), pi_max=None if self.unsupported else max(values),
+                    skin_min=min(self.skin.values(), default=None) if not self.unsupported else None,
+                    skin_max=max(self.skin.values(), default=None) if not self.unsupported else None,
                     dfac=self.d, reset=self.reset.isoformat(sep=' ') if self.reset else None, unsupported=self.unsupported)
 
     def correction(self, well, pair):
@@ -166,6 +180,18 @@ class WellSchedule:
         return pi_rows, d
 
 
+    def skin_rows(self, well, correction):
+        delta = correction.get('skin_delta')
+        cells = {tuple(map(int, cell.split())) for cell in correction.get('skin_cells', ())} if delta else set()
+        if cells and (self.unsupported or not cells <= self.skin.keys()):
+            raise cb.CaseError(f'{well}: соединения для CSKIN не совпадают с расписанием.')
+        name = "'" + well.replace("'", "''") + "'"
+        rows = [f'{name} {i} {j} {k} {k} {self.skin[i, j, k] + (delta if (i, j, k) in cells else 0.0):.10g} /'
+                for i, j, k in sorted(cells | self.changed_skin)]
+        self.changed_skin = cells
+        return rows
+
+
 def apply_event(states, names, when, key, row):
     if not row or not row[0]:
         return []
@@ -177,10 +203,9 @@ def apply_event(states, names, when, key, row):
     return affected
 
 
-def baseline(events, studies):
+def _baseline(events, studies):
     states = {w: WellSchedule() for _, w in studies}
     names = {w.upper(): w for w in states}
-    out = {}
     days = defaultdict(list)
     for date, well in studies:
         days[date].append(well)
@@ -191,8 +216,18 @@ def baseline(events, studies):
             apply_event(states, names, *event)
             event = next(events, None)
         for well in wells:
-            out[day, well] = states[well].summary()
-    return out
+            yield day, well, states[well]
+
+
+def baseline(events, studies):
+    return {(day, well): state.summary() for day, well, state in _baseline(events, studies)}
+
+
+def skin_connections(events, studies):
+    """Множитель продуктивности в исходном SCHEDULE по адресам соединений."""
+    return {(day, well): ({' '.join(map(str, cell)): value for cell, value in state.pi.items()}
+                          if not state.unsupported else {})
+            for day, well, state in _baseline(events, studies)}
 
 
 def correction_blocks(events, changes, until=None):
@@ -213,16 +248,21 @@ def correction_blocks(events, changes, until=None):
             affected = apply_event(states, names, date, key, row)
             if key.startswith('COMPDAT'):
                 dirty.update(w for w in affected if states[w].target != 1.0 or states[w].unknown_change)
-        pi_rows, d_rows = [], []
+        pi_rows, d_rows, skin_rows = [], [], []
         for well in sorted(dirty):
-            pi, d = states[well].correction(well, pairs[date].get(well))
+            correction = pairs[date].get(well)
+            if correction is not None:
+                skin_rows.extend(states[well].skin_rows(well, correction))
+            pi, d = states[well].correction(well, correction)
             pi_rows.extend(pi)
             if d is not None:
                 d_rows.append((well, 1.0, d))
-        if pi_rows or d_rows:
+        if pi_rows or d_rows or skin_rows:
             # Стандартный формат блока, с адресацией WPIMULT по ячейкам при частичной реперфорации.
             block = _keywords(date, d_rows, False)
             end_pi = block.index('/')
             block[1:end_pi + 1] = ['WPIMULT', *pi_rows, '/'] if pi_rows else []
+            if skin_rows:
+                block[1:1] = ['CSKIN', *skin_rows, '/']
             out[date] = block
     return out
