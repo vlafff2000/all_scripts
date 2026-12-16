@@ -55,7 +55,7 @@ class LoopSettings:
     rest_min: float = 30.0                      # остановка после каждого режима, мин
     target: str = 'points'                      # points | auto_curve
     tune_skin: bool = False
-    skin_abs_min: float = 0.0
+    skin_abs_min: float = -2.0
     skin_abs_max: float = 150.0
     curve_dev_pct: float = 5.0                   # максимальное отклонение точки от A·Q+B·Q² для переключения
 

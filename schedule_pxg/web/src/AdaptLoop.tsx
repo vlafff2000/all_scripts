@@ -224,7 +224,7 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
           </label>
           {o.tune_skin && <>
             <label title="Граница для итогового скина каждого рабочего соединения. Для скважин после стимуляции можно задать отрицательное значение.">
-              Итоговый скин от<input type="number" step="any" value={Number.isNaN(o.skin_abs_min) ? '' : o.skin_abs_min ?? 0}
+              Итоговый скин от<input type="number" step="any" value={Number.isNaN(o.skin_abs_min) ? '' : o.skin_abs_min ?? -2}
                 onChange={e => upd('skin_abs_min', e.currentTarget.valueAsNumber)} />
             </label>
             <label title="Граница для итогового скина каждого рабочего соединения. Значения выше 150 можно задать вручную.">

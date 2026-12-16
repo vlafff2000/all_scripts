@@ -658,7 +658,7 @@ def test_skin_fit_can_reach_high_absolute_skin_on_different_connections():
     connections = dict(zip(snap.connections, zip(original_pi, original_skin)))
 
     trial = fit_start(gdi, snap, pvt, cfg, LoopSettings(tune_skin=True), connections, snap)
-    assert trial['skin_bounds'][1] == 132.0
+    assert trial['skin_bounds'] == [-5.0, 132.0]
     assert 63.0 < trial['skin_delta'] < 67.0
 
     capped = fit_start(gdi, snap, pvt, cfg, LoopSettings(tune_skin=True, skin_abs_max=60.0), connections, snap)
