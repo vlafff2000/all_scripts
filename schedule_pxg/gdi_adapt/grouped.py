@@ -295,6 +295,7 @@ class GroupedBatch(al.AutoBatch):
                     first_study_for_well.setdefault(g.wname, g.date)
                 proposed, fixed = {}, {}
                 samples = {}
+                reached = set()
                 measured, tried, damping, observations, targets = {}, {}, {}, {}, {}
                 end = next((date for _, date in sorted(steps, key=lambda step: step[1]) if date > restart_date), None)
                 for k in range(self.st.max_iter + 1):
@@ -371,17 +372,20 @@ class GroupedBatch(al.AutoBatch):
                             if k and not complete:
                                 reason = 'Подбор остановлен: ' + ' '.join(rate_notes)
                                 report['skipped'][g.wname] = reason
-                                if key in measured:
-                                    fixed[key] = measured[key][1]
+                                if old is not None:
+                                    fixed[key] = old
                                 continue
                             reason = self.st.target_reached(g.wname, err) if row['err'] is not None else ''
                             if reason:
-                                report.setdefault('stopped', {})[g.wname] = reason
+                                if key not in reached or item['results'][g.wname]['k'] == k:
+                                    report.setdefault('stopped', {})[g.wname] = reason
+                                reached.add(key)
                                 if k == 0:
                                     report.setdefault('baseline_met', []).append(g.wname)
-                                if k or first_study_for_well[g.wname] < date:
-                                    fixed[key] = item['results'][g.wname]
-                                continue
+                                if err <= 1e-8:
+                                    if k or first_study_for_well[g.wname] < date:
+                                        fixed[key] = item['results'][g.wname]
+                                    continue
                             if k == self.st.max_iter:
                                 if not complete:
                                     report['skipped'][g.wname] = ' '.join(rate_notes) or 'Нет давления на всех режимах ГДИ.'
@@ -421,10 +425,14 @@ class GroupedBatch(al.AutoBatch):
                                     pair = {'inc': total, 'd': fit.d, 'source': 'подбор по формуле'}
                             except PhaseMismatch as exc:
                                 report['skipped'][g.wname] = str(exc)
+                                if g.wname in item['results']:
+                                    fixed[key] = item['results'][g.wname]
                                 continue
                             except (AdaptError, ValueError, KeyError) as exc:
                                 report['skipped'][g.wname] = str(exc)
                                 if not self.manual:
+                                    if g.wname in item['results']:
+                                        fixed[key] = item['results'][g.wname]
                                     continue
                                 (lo, hi), (lo_d, hi_d) = self.cfg.bounds_for(g.wname)
                                 pair = {'inc': max(lo, min(hi, current['inc'])),
@@ -435,8 +443,8 @@ class GroupedBatch(al.AutoBatch):
                                                               tried[key], self.cfg.bounds_for(g.wname))
                                 if alternative is None:
                                     report['skipped'][g.wname] = 'Новая пара WPIMULT и DFAC в заданных границах не найдена.'
-                                    if key in measured:
-                                        fixed[key] = measured[key][1]
+                                    if g.wname in item['results']:
+                                        fixed[key] = item['results'][g.wname]
                                     continue
                                 pair = dict(alternative, source='проверка рядом с лучшей парой')
                             next_pairs[key] = pair
@@ -444,6 +452,9 @@ class GroupedBatch(al.AutoBatch):
                         report['iterations'].append(iteration)
                         item['runs'] = len(report['iterations'])
                         self._save_report(date, report)
+                    # Уточнение скважин в допуске выполняется вместе с обязательными пробами группы.
+                    if next_pairs.keys() <= reached:
+                        break
                     active, proposed = next_active, next_pairs
                     self._push()
                 for date, report in reports.items():

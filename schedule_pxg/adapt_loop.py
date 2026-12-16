@@ -417,7 +417,7 @@ def batch_include_lines(dates: list, one_date: str = '', model: str = '') -> tup
 
 def write_include(lid: str, k: int, out_dir: str, one_date: str = '') -> dict:
     """include с мультами итерации k (откат на любую итерацию) на дату ГДИ; в журнал записывается выбранная итерация.
-    one_date - для очереди: все мульты на одну дату."""
+    k=-1: лучшая проверенная настройка каждой скважины. one_date задаёт общую дату для очереди."""
     e = _get(lid)
     loop = e['loop']
     if e.get('batch'):                                  # очередь: один include на все даты с лучшими итогами по скважинам
@@ -430,9 +430,9 @@ def write_include(lid: str, k: int, out_dir: str, one_date: str = '') -> dict:
         with open(path, 'w', encoding='utf-8') as f:
             f.write(chr(10).join(lines))
         return {'path': path, 'wells': n}
-    m = loop.rollback(int(k))
+    m = loop.best_results() if k == -1 else loop.rollback(int(k))
     if not m:
-        raise ValueError('На итерации %s мультов нет (это базовый прогон).' % k)
+        raise ValueError('Нет проверенных настроек для записи.' if k == -1 else f'На итерации {k} нет поправок.')
     lines, n = batch_include_lines([{'date': loop.start.strftime('%Y-%m-%d'), 'results': m}], model=loop.model_data)
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, 'wpimult_wdfac_loop.inc')

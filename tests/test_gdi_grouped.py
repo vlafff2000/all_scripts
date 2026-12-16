@@ -182,8 +182,8 @@ def test_group_batch_continues_after_threshold(tmp_path, monkeypatch, manual, re
         return
     assert [call[0] for call in calls] == [5] * (3 if refine else 2)
     assert set(calls[0][1]) == {day(10), day(14)}
-    assert set(calls[1][1]) == ({day(14)} if refine and not invalid else {day(10), day(14)})
-    assert ('111.0' in calls[1][2]) == (not refine or bool(invalid))
+    assert set(calls[1][1]) == {day(10), day(14)}
+    assert '111.0' in calls[1][2]
     assert '30 JAN' not in calls[1][2]
     if invalid == 2:
         assert set(calls[2][1]) == {day(10)}  # недостоверную W2 исключили, W1 продолжает подбор
@@ -195,6 +195,7 @@ def test_group_batch_continues_after_threshold(tmp_path, monkeypatch, manual, re
         assert failed['err'] is None
         assert failed['err_dp2'] == (5.5 if invalid == 2 else 1.5)
     if refine and not invalid:
+        assert set(calls[2][1]) == {day(10), day(14)}
         assert report['iterations'][2]['mults']['W2']['inc'] == pytest.approx(2.2)
         assert report['iterations'][2]['mults']['W2']['d'] == pytest.approx(3.75)
         assert report['iterations'][2]['wells']['W2']['err'] == 1.5
