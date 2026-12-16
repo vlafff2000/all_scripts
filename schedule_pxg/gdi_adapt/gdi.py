@@ -46,6 +46,9 @@ class GDI:
     source: str = 'gdi'          # 'gdi' - реальное исследование; 'average' - синтетическое по средней скважине
     date_orig: Optional[datetime] = None   # дата в БД ГДИ, если её исправил подбор по давлению (gdi_adapt/date_fix.py)
 
+    input_modes: list = field(default_factory=list)
+    method: str = ''
+
     @property
     def key(self) -> str:
         """Ключ снимков и контроля качества: имя скважины; при нескольких датах на скважину - скважина@дата."""

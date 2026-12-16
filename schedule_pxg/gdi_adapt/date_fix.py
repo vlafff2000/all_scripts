@@ -130,7 +130,7 @@ def apply(studies: Sequence[GDI], models: Dict[str, Series], objects: Optional[S
             fixes.append(DateFix(g.wname, g.date, 'kept', reason='дата оставлена инженером'))
             out.append(g)
             continue
-        p = float(np.nanmean(g.wbp))
+        p = float(np.nanmean(g.wbp)) if len(g.wbp) else float('nan')
         fx = suggest(g.wname, g.date, p, ser, objects, window_days, tol_bar)
         if fx.status == 'fixed' and (g.wname, fx.new_date.date()) in taken:
             fx.status, fx.new_date = 'ambiguous', None

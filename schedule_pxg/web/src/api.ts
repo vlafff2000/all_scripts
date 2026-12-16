@@ -248,7 +248,8 @@ export interface AdaptConfig {
   [k: string]: unknown
 }
 export interface AdaptSettings { p_units: string; q_units: string; min_status: string; max_age_years: number | null; from_date: string | null
-  date_fix: boolean; date_fix_window: number; date_fix_tol: number; date_fix_ref: string; date_keep: string[] }
+  date_fix: boolean; date_fix_window: number; date_fix_tol: number; date_fix_ref: string; date_keep: string[]
+  mode_review: 'recommended' | 'all'; mode_threshold: number; mode_order: boolean; mode_overrides: Record<string, string> }
 export interface AdaptState {
   config: AdaptConfig; settings: AdaptSettings; p_units: string[]; q_units: string[]
   db: string; sheet: string; cols: Record<string, string>; saved_settings: Partial<AdaptSettings>; saved_config: Partial<AdaptConfig>
@@ -260,7 +261,12 @@ export interface AdaptRow {
   a: number | null; b: number | null; n_regimes: number; note: string; include: boolean; auto: boolean; manual: number
 }
 /** Исследование ГДИ: заключение программы и решение инженера (manual: null - не трогали, true - взять, false - не брать). */
+export interface AdaptMode {
+  number: number; q: number | null; reservoir: number | null; bottom: number | null; dp2: number | null
+  branch: string; decision: string; residual_pct: number | null; notes: string[]; included: boolean
+}
 export interface AdaptStudy {
+  modes: AdaptMode[]; modes_manual: string;
   well: string; model: string; date: string; key: string; status: string; reasons: string; warnings: string; n_regimes: number
   a: number | null; b: number | null; auto: boolean; manual: boolean | null; use: boolean; selected: boolean
 }
