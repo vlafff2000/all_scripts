@@ -73,11 +73,11 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
     const styles: TableStyle[] = [
       ...(green.length ? [{ rows: green, columns: ['c4', 'c8'], ...GREEN }] : []), ...(red.length ? [{ rows: red, columns: ['c4', 'c8'], ...RED }] : [])]
     return tableOf('adapt-loop-overview', 'Обзор скважин (' + st.date + ')',
-      [['Скважина', 'text'], ['Ошибка до, %', 'number', 1], ['Лучшая итерация', 'number', 0], ['Поправка WPIMULT', 'number', 4], ['Ошибка после, %', 'number', 1], ['D-фактор', 'text'], ['Порог, %', 'number', 1], ['Pпл модели − ГДИ, бар', 'number', 1], ['Вывод', 'text']],
+      [['Скважина', 'text'], ['Ошибка до, %', 'number', 1], ['Лучшая итерация', 'number', 0], ['Поправка WPIMULT', 'number', 4], ['Ошибка после, %', 'number', 1], ['D-фактор', 'text'], ['Порог, %', 'number', 1], ['Pпл модели − ГДИ, бар', 'number', 1], ['Вывод', 'text'], ['Поправка скина', 'number', 3]],
       visibleRows.map(r => {
         const m = r.best?.mults[r.w]
         return [r.w, r.base, r.best ? r.best.k : r.reachedInBase ? 0 : null, m ? m.inc : null, r.err, m?.d === null || m?.d === undefined ? '—' : m.d.toExponential(2), thr(r.w),
-          r.best ? (r.best.wells[r.w].p_res_gap ?? null) : null, r.err === null ? (st.skipped?.[r.w] || 'нет достоверной оценки') : r.err <= thr(r.w) ? 'в пределах порога' : 'выше порога']
+          r.best ? (r.best.wells[r.w].p_res_gap ?? null) : null, r.err === null ? (st.skipped?.[r.w] || 'нет достоверной оценки') : r.err <= thr(r.w) ? 'в пределах порога' : 'выше порога', m?.skin_delta ?? null]
       }), 'Цвет подсказка: порог и меру задаёт инженер, решение по скважине за ним.', styles)
   }, [visibleRows, st])
 
@@ -85,12 +85,12 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
     if (!well || !its.length) return null
     return tableOf('adapt-loop-iters', 'Итерации, скв. ' + well,
       [['Итерация', 'number', 0], ['Поправка WPIMULT', 'number', 4], ['D-фактор', 'text'], ['Ошибка по цели прогона, %', 'number', 1],
-        ['ΔP² по замерам, %', 'number', 1], ['ΔP² по кривой, %', 'number', 1], ['Цель', 'text'], ['Pпл модели − ГДИ, бар', 'number', 1], ['Источник', 'text']],
+        ['ΔP² по замерам, %', 'number', 1], ['ΔP² по кривой, %', 'number', 1], ['Цель', 'text'], ['Pпл модели − ГДИ, бар', 'number', 1], ['Источник', 'text'], ['Поправка скина', 'number', 3]],
       its.filter(it => it.wells[well]).map(it => {
         const w = it.wells[well], m = it.mults[well]
         return [it.k, m ? m.inc : null, m?.d === null || m?.d === undefined ? '—' : m.d.toExponential(2), w?.err ?? null,
           w?.err_dp2 ?? null, w?.err_curve ?? null, w ? (w.target_used === 'curve' ? 'Кривая A и B' : 'Режимные точки') : '',
-          w?.p_res_gap ?? null, m?.source || (it.k === 0 ? 'исходная модель' : '')]
+          w?.p_res_gap ?? null, m?.source || (it.k === 0 ? 'исходная модель' : ''), m?.skin_delta ?? null]
       }))
   }, [its, well])
 
@@ -229,11 +229,13 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
           <div>WPIMULT {baselineMults.pi_min === baselineMults.pi_max ? fmt(baselineMults.pi_min, 6)
             : fmt(baselineMults.pi_min, 6) + ' … ' + fmt(baselineMults.pi_max, 6)}
             {' · WDFAC '}{baselineMults.dfac.toExponential(3)}</div>
+          {baselineMults.skin_min != null && <div>Исходный скин {fmt(baselineMults.skin_min, 3)}
+            {baselineMults.skin_min !== baselineMults.skin_max && ' … ' + fmt(baselineMults.skin_max, 3)}</div>}
           {baselineMults.reset && <div>Последнее переопределение соединений {baselineMults.reset.slice(0, 10)}</div>}
           {baselineMults.unsupported && <div>Для {baselineMults.unsupported} значения по соединениям недоступны.</div>}
         </div>}
         {st.stopped?.[well] && <p className="note">{st.stopped[well]}</p>}
-        {Array.from(new Set(its.flatMap(it => it.wells[well]?.phase_notes ?? []))).map(note => <p key={note} className="muted small">{note}</p>)}
+        {Array.from(new Set(its.flatMap(it => [...(it.wells[well]?.phase_notes ?? []), ...(it.mults[well]?.notes ?? [])]))).map(note => <p key={note} className="muted small">{note}</p>)}
         <div className="adapt-charts">
           {curves?.map(curve => curve && <div key={curve.id}><ChartView chart={curve} excludeMode={false} onExclude={() => {}} /></div>)}
           {errs && <div><ChartView chart={errs} excludeMode={false} onExclude={() => {}} /></div>}

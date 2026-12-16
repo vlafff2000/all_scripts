@@ -170,7 +170,7 @@ def test_excel_exports_all_dates_and_live_charts(tmp_path, monkeypatch):
         state = {'status': 'done', 'date': date, 'wells': ['1'], 'thresholds': {'1': 10}, 'metric': 'dp2',
                  'iterations': [
                      {'k': 0, 'wells': {'1': {'q': [rate], 'err': 20, 'a_gdi': 1, 'b_gdi': 2, 'a_model': 3, 'b_model': 4}}, 'mults': {}},
-                     {'k': 1, 'wells': {'1': {'q': [rate], 'err': 5, 'a_gdi': 1, 'b_gdi': 2, 'a_model': 1, 'b_model': 2}}, 'mults': {'1': {'inc': 1.2, 'd': .001}}}]}
+                     {'k': 1, 'wells': {'1': {'q': [rate], 'err': 5, 'a_gdi': 1, 'b_gdi': 2, 'a_model': 1, 'b_model': 2}}, 'mults': {'1': {'inc': 1.2, 'd': .001, 'skin_delta': -0.75}}}]}
         states.append(state)
         import json
         (work / ('loop_' + date + '.json')).write_text(json.dumps(state), encoding='utf-8')
@@ -183,6 +183,8 @@ def test_excel_exports_all_dates_and_live_charts(tmp_path, monkeypatch):
     assert response.status_code == 200
     wb = load_workbook(io.BytesIO(response.content))
     assert wb['Все итерации'].max_row == 5
+    assert wb['Все итерации']['Z3'].value == -0.75
+    assert 'Данные!Z:Z' in wb['Обзор']['K7'].value
     dashboard = wb['Обзор']
     assert len(dashboard._charts) == 4
     assert {v.formula1 for v in dashboard.data_validations.dataValidation} == {'LoopStudies', 'LoopIterations'}

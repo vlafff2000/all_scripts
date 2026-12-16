@@ -52,3 +52,22 @@ COMPDAT
     lines, _ = batch_include_lines([{'date': '2020-01-01', 'results': {'G1': first}},
                                     {'date': '2020-01-03', 'results': {'G1': second}}], model=str(model))
     assert '05 JAN 2020 /' in lines and 'G1\t6\t1 1 2 /' in lines
+
+
+def test_skin_uses_absolute_connection_values_and_respects_recompletion():
+    day1, day2, day3 = [datetime(2020, 1, n) for n in (1, 2, 3)]
+    events = [
+        (day1, 'COMPDAT', ['G1', '1', '1', '1', '2', 'OPEN', None, None, None, None, '2']),
+        (day1, 'CSKIN', ['G1', '1', '1', '2', '2', '4']),
+        (day2, 'COMPDAT', ['G1', '1', '1', '1', '1', 'OPEN']),
+    ]
+    state = baseline(events, [(day1, 'G1')])[day1, 'G1']
+    assert (state['skin_min'], state['skin_max']) == (2, 4)
+    adjusted = dict(inc=1.2, d=3e-5, skin_delta=-1.5, skin_cells=['1 1 1', '1 1 2'])
+    blocks = correction_blocks(events, {(day1, 'G1'): adjusted, (day3, 'G1'): {'inc': 1.0, 'd': None}})
+    assert blocks[day1].index('CSKIN') < blocks[day1].index('WPIMULT') < blocks[day1].index('WDFAC')
+    assert "'G1' 1 1 1 1 0.5 /" in blocks[day1]
+    assert "'G1' 1 1 2 2 2.5 /" in blocks[day1]
+    assert 'CSKIN' not in blocks[day2]
+    assert "'G1' 1 1 2 2 4 /" in blocks[day3]
+    assert not any(line.startswith("'G1' 1 1 1 1") for line in blocks[day3])

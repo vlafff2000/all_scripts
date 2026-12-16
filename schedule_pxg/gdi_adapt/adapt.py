@@ -95,6 +95,9 @@ class AdaptResult:
     dep_status: str = ''                                # '' | 'green' | 'red' - подсказка
     dep_reason: str = ''                                # причина цвета
 
+    skin_delta: float = 0.0
+    skin_bounds: tuple | None = None
+
     @property
     def ok(self) -> bool:
         return not self.problems
@@ -126,7 +129,7 @@ def _depression(strategy: str, wbp_model: float, p_res: np.ndarray, pbhp: np.nda
     raise ValueError(f'strategy={strategy!r}')
 
 
-def adapt_well(gdi: GDI, snap, pvt, cfg) -> AdaptResult:
+def adapt_well(gdi: GDI, snap, pvt, cfg, skin_bounds=None) -> AdaptResult:
     from .model_phases import assess_snapshot
     from .pvt import RegionalPVT
 
@@ -171,14 +174,29 @@ def adapt_well(gdi: GDI, snap, pvt, cfg) -> AdaptResult:
     dscale = hi_d
     denom = q_std if cfg.objective == 'relative' else np.full_like(q_std, q_std.mean())
 
-    def rates(mult, d_well):
-        dfac = ph.spread_dfac(num, denum, d_well)[None, :]
-        return ph.perf_rates(num, denum, lam, bg, corr, dp, mult, dfac).sum(axis=1)
+    if skin_bounds is not None:
+        # Сохраняем положительную проводимость даже на нижней границе.
+        lo_s = max(skin_bounds[0], float(np.max(-0.95 * denum / snap.skin_scale)))
+        hi_s = skin_bounds[1]
+        if len(np.unique(q_std)) < 3 or hi_s <= lo_s:
+            skin_bounds = None
+            notes.append('Подбор скина требует трёх различных рабочих дебитов и допустимого диапазона.')
+        else:
+            skin_bounds = (lo_s, hi_s)
+
+    def rates(mult, d_well, skin_delta=0.0):
+        trial_denum = denum + skin_delta * getattr(snap, 'skin_scale', 1.0)
+        dfac = ph.spread_dfac(num, trial_denum, d_well)[None, :]
+        return ph.perf_rates(num, trial_denum, lam, bg, corr, dp, mult, dfac).sum(axis=1)
 
     def objective(x):
-        q = rates(np.exp(x[0]), x[1] * dscale)
+        skin_delta = x[2] if skin_bounds else 0.0
+        q = rates(np.exp(x[0]), x[1] * dscale, skin_delta)
         r = (q - q_std) / denom
-        return float(np.sum(r * r))
+        # Скин и WPIMULT частично компенсируют друг друга. Для близких кривых
+        # выбираем меньшие поправки к исходным параметрам.
+        prior = 1e-4 * (x[0] ** 2 + (skin_delta / 5.0) ** 2) if skin_bounds else 0.0
+        return float(np.mean(r * r) + prior) if skin_bounds else float(np.sum(r * r))
 
     ratio = q_std / np.maximum(q_before, 1e-9)
     m0 = float(np.clip(np.median(ratio), lo_m, hi_m))
@@ -188,13 +206,17 @@ def adapt_well(gdi: GDI, snap, pvt, cfg) -> AdaptResult:
               (np.log(m0), 0.5),
               (np.log(np.sqrt(lo_m * hi_m)), 0.25)][:cfg.n_starts]
     bounds = [(np.log(lo_m), np.log(hi_m)), (lo_d / dscale, 1.0)]
+    if skin_bounds:
+        bounds.append(skin_bounds)
+        starts = [(*x, float(np.clip(0, *skin_bounds))) for x in starts]
     best = None
     for x0 in starts:
         res = minimize(objective, x0, method='L-BFGS-B', bounds=bounds)
         if best is None or res.fun < best.fun:
             best = res
     mult, d_well = float(np.exp(best.x[0])), float(best.x[1] * dscale)
-    q_after = rates(mult, d_well)
+    skin_delta = float(best.x[2]) if skin_bounds else 0.0
+    q_after = rates(mult, d_well, skin_delta)
 
     # ---- диагностика ----
     r2_old, r2_new = r2_score(q_std, q_before), r2_score(q_std, q_after)
@@ -220,10 +242,10 @@ def adapt_well(gdi: GDI, snap, pvt, cfg) -> AdaptResult:
     # ---- сравнение в области депрессий при тех же дебитах ----
     dp2_gdi = p_res ** 2 - pbhp ** 2
     dp2_b = flow.dp2(flow.dp_for_rate(q_std, 1.0, None))
-    dp2_a = flow.dp2(flow.dp_for_rate(q_std, mult, d_well))
+    dp2_a = flow.dp2(flow.dp_for_rate(q_std, mult, d_well, skin_delta))
     grid = np.linspace(0.0, 1.15 * float(q_std.max()), 41)
     curve_b = flow.dp2(flow.dp_for_rate(grid, 1.0, None))
-    curve_a = flow.dp2(flow.dp_for_rate(grid, mult, d_well))
+    curve_a = flow.dp2(flow.dp_for_rate(grid, mult, d_well, skin_delta))
 
     def rel_err(m):
         ok = np.isfinite(m) & (dp2_gdi > 0)
@@ -246,11 +268,11 @@ def adapt_well(gdi: GDI, snap, pvt, cfg) -> AdaptResult:
     # ---- депрессия модели против ГДИ: три меры ----
     dep_gdi = p_res - pbhp
     dep_b = flow.dp_for_rate(q_std, 1.0, None)
-    dep_a = flow.dp_for_rate(q_std, mult, d_well)
+    dep_a = flow.dp_for_rate(q_std, mult, d_well, skin_delta)
     p_gdi_mean = float(np.mean(p_res))
     dep_h_gdi = dpm.gdi_dep_at_rate(gdi.a, gdi.b, q_op, p_gdi_mean, cfg.ab_q_units)
     dep_h_b = float(flow.dp_for_rate(q_op, 1.0, None)[0]) if q_op > 0 else float('nan')
-    dep_h_a = float(flow.dp_for_rate(q_op, mult, d_well)[0]) if q_op > 0 else float('nan')
+    dep_h_a = float(flow.dp_for_rate(q_op, mult, d_well, skin_delta)[0]) if q_op > 0 else float('nan')
     errs_b = {'regimes': dpm.rel_err_pct(dep_b, dep_gdi), 'history': dpm.rel_err_pct(dep_h_b, dep_h_gdi), 'dp2': rel_err(dp2_b)}
     errs_a = {'regimes': dpm.rel_err_pct(dep_a, dep_gdi), 'history': dpm.rel_err_pct(dep_h_a, dep_h_gdi), 'dp2': rel_err(dp2_a)}
     gap = dpm.p_res_gap(snap.wbp, p_res)
@@ -278,7 +300,7 @@ def adapt_well(gdi: GDI, snap, pvt, cfg) -> AdaptResult:
         q_op=q_op, dp_op=dp_op, dp2_op=dp2_op, dp2_op_gdi=dp2_op_gdi, q_ratio=q_ratio,
         dep_gdi=dep_gdi, dep_before=dep_b, dep_after=dep_a, dep_hist_gdi=dep_h_gdi, dep_hist_before=dep_h_b, dep_hist_after=dep_h_a,
         dep_errs_before=errs_b, dep_errs_after=errs_a, p_res_gap=gap, dep_metric=dep_metric, dep_threshold_pct=dep_thr,
-        dep_status=dep_status, dep_reason=dep_reason)
+        dep_status=dep_status, dep_reason=dep_reason, skin_delta=skin_delta, skin_bounds=skin_bounds)
 
 
 def jackknife(gdi: GDI, snap, pvt, cfg, res: AdaptResult):

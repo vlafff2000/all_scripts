@@ -85,17 +85,18 @@ class Inflow:
         # Нижняя граница давления проверяется по таблице каждой перфорации.
         self.dp_max = float(np.min(snap.cbp - np.maximum(0.1 * snap.cbp, getattr(pvt, 'p_min', 0.0) * 1.01)))
 
-    def rate(self, dp, mult: float = 1.0, d_well=None) -> np.ndarray:
+    def rate(self, dp, mult: float = 1.0, d_well=None, skin_delta=0.0) -> np.ndarray:
         """Суммарный дебит при депрессии dp (скаляр или массив). d_well=None - D-фактор перфораций из модели."""
         dp = np.atleast_1d(np.asarray(dp, dtype=float))[:, None]
         pb = self.snap.cbp[None, :]
         pc = pb - dp
         bg = self.pvt.get_bg((pb + pc) / 2.0)
         lam = lambdas(self.pvt, pb, pc, self.inflow)
-        dfac = (self.snap.cdfac if d_well is None else spread_dfac(self.num, self.denum, d_well))[None, :]
-        return perf_rates(self.num, self.denum, lam, bg, self.corr, dp, mult, dfac).sum(axis=1)
+        denum = self.denum + skin_delta * getattr(self.snap, 'skin_scale', 1.0)
+        dfac = (self.snap.cdfac if d_well is None else spread_dfac(self.num, denum, d_well))[None, :]
+        return perf_rates(self.num, denum, lam, bg, self.corr, dp, mult, dfac).sum(axis=1)
 
-    def dp_for_rate(self, q, mult: float = 1.0, d_well=None) -> np.ndarray:
+    def dp_for_rate(self, q, mult: float = 1.0, d_well=None, skin_delta=0.0) -> np.ndarray:
         """Депрессия, при которой модель даёт дебит q. NaN, если модель такой дебит дать не может."""
         q = np.atleast_1d(np.asarray(q, dtype=float))
         out = np.full(len(q), np.nan)
@@ -105,7 +106,7 @@ class Inflow:
                 continue
 
             def f(dp):
-                return float(self.rate(dp, mult, d_well)[0]) - qi
+                return float(self.rate(dp, mult, d_well, skin_delta)[0]) - qi
             if f(self.dp_max) < 0:
                 continue
             if f(1e-9) >= 0:                    # дебит q достигается уже при ничтожной депрессии (слишком большой мульт): предел - нулевая депрессия

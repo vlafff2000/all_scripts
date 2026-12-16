@@ -66,7 +66,7 @@ def events_on_date(text: str, start: datetime, preserve_mults: bool = False) -> 
     return out
 
 
-_BLOCKS = ('WCONHIST', 'WCONPROD', 'DATES', 'WELSPECS', 'COMPDAT', 'COMPDATMD', 'WPIMULT', 'WDFAC', 'WEFAC', 'GCONPROD')
+_BLOCKS = ('WCONHIST', 'WCONPROD', 'DATES', 'WELSPECS', 'COMPDAT', 'COMPDATMD', 'WPIMULT', 'WDFAC', 'CSKIN', 'WEFAC', 'GCONPROD')
 
 
 def _expand_repeats(toks: Sequence[str]) -> List[str]:

@@ -168,7 +168,7 @@ class GroupedBatch(al.AutoBatch):
         self._ready.set()
 
     def submit(self, rows):
-        waiting = {(item['date'], item['well']) for item in self.state['manual_pending']}
+        waiting = {(item['date'], item['well']): item for item in self.state['manual_pending']}
         if not waiting or self._ready.is_set():
             raise ValueError('Цикл не ждёт ручных мультов.')
         values = {}
@@ -180,8 +180,16 @@ class GroupedBatch(al.AutoBatch):
             (lo, hi), (lo_d, hi_d) = self.cfg.bounds_for(key[1])
             if not (lo <= mult <= hi and lo_d <= dfac <= hi_d):
                 raise ValueError(f'{key[1]}: WPIMULT или DFAC за допустимыми границами.')
-            values[key] = {'inc': mult, 'd': dfac, 'source': 'введено инженером'}
-        if values.keys() != waiting:
+            pending = waiting[key]
+            result = {'inc': mult, 'd': dfac, 'source': 'введено инженером'}
+            if pending.get('skin_bounds'):
+                lo_skin, hi_skin = pending['skin_bounds']
+                skin = float(row.get('skin_delta', pending['skin_delta']))
+                if not lo_skin <= skin <= hi_skin:
+                    raise ValueError(f'{key[1]}: поправка скина за допустимыми границами.')
+                result.update(skin_delta=skin, skin_bounds=pending['skin_bounds'], skin_cells=pending['skin_cells'])
+            values[key] = result
+        if values.keys() != waiting.keys():
             raise ValueError('Заполните значения для всех ожидающих исследований.')
         self._answers = values
         self._ready.set()
@@ -253,7 +261,9 @@ class GroupedBatch(al.AutoBatch):
             cells = ModelCells(self.model_data)
             history = _history(self.model_data)
             mult_events = list(sm.read_events(self.model_data))
-            originals = sm.baseline(mult_events, [(g.date, g.wname) for g in self.studies])
+            studies = [(g.date, g.wname) for g in self.studies]
+            originals = sm.baseline(mult_events, studies)
+            original_pi = sm.skin_connections(mult_events, studies) if self.st.tune_skin else {}
             history_lines = list(history.get(None, []))
             rates = {}
             names = {g.wname for g in self.studies}
@@ -348,7 +358,7 @@ class GroupedBatch(al.AutoBatch):
                             if k:
                                 iteration['mults'][g.wname] = current
                                 tried.setdefault(key, set()).add(al.pair_key(current))
-                            snapshot = None
+                            snapshot = skin_snapshot = None
                             snapshot_error = None
                             try:
                                 timestamp = (date - case['model_start']).total_seconds() / 86400
@@ -358,6 +368,15 @@ class GroupedBatch(al.AutoBatch):
                                 snapshot = copy.deepcopy(selected) if selected is not None else rr.snapshot_with_fallback(
                                     series, g.wname, timestamp, [r['t'] for r in model_rows[g.wname]])
                                 cells.attach(snapshot, g, self.cfg)
+                                if self.st.tune_skin and k == 0:
+                                    try:
+                                        skin_snapshot = snapshot if selected is None else rr.snapshot_with_fallback(
+                                            series, g.wname, timestamp, [r['t'] for r in model_rows[g.wname]])
+                                        if skin_snapshot is not snapshot:
+                                            cells.attach(skin_snapshot, g, self.cfg)
+                                    except ValueError as exc:
+                                        skin_snapshot = None
+                                        row['phase_notes'].append(str(exc))
                                 row['phase_notes'].extend(assess_snapshot(snapshot, self.pvt))
                             except PhaseMismatch as exc:
                                 row['err'] = None
@@ -412,17 +431,17 @@ class GroupedBatch(al.AutoBatch):
                                     _, best_pair, best_row = measured[key]
                                     pair = al.response_correction(best_pair, best_row, observations.get(key, []), self.st,
                                                                   self.cfg.bounds_for(g.wname), damping[key])
-                                    pair['source'] = 'уточнение WPIMULT и DFAC по кривой модели'
+                                    pair['source'] = 'уточнение по отклику модели'
                                 else:
                                     if snapshot_error is not None:
                                         raise snapshot_error
                                     target = targets.get(key, al.curve_target.Target())
-                                    fit = al.adapt_well(target.for_fit(g, self.cfg.ab_q_units), snapshot, self.pvt, self.cfg)
+                                    pair = al.fit_start(target.for_fit(g, self.cfg.ab_q_units), snapshot, self.pvt,
+                                                        self.cfg, self.st, original_pi.get(key), skin_snapshot)
                                     (lo, hi), _ = self.cfg.bounds_for(g.wname)
-                                    if not math.isfinite(fit.pi_mult) or not math.isfinite(fit.d):
-                                        raise ValueError('Формула не вернула конечные WPIMULT и DFAC.')
-                                    total = max(lo, min(hi, current['inc'] * fit.pi_mult))
-                                    pair = {'inc': total, 'd': fit.d, 'source': 'подбор по формуле'}
+                                    if not math.isfinite(pair['inc']) or not math.isfinite(pair['d']):
+                                        raise ValueError('Формула вернула некорректные параметры.')
+                                    pair['inc'] = max(lo, min(hi, current['inc'] * pair['inc']))
                             except PhaseMismatch as exc:
                                 report['skipped'][g.wname] = str(exc)
                                 if g.wname in item['results']:

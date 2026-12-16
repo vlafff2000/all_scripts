@@ -104,9 +104,11 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
   const running = (bs?.status ?? st?.status) === 'running'
   const mode = o.run_mode || 'dates'
   const waiting = bs?.manual_pending ?? []
+  const manualSkin = waiting.some(row => row.skin_bounds)
   const missing = [!wells.length && 'Отберите скважины на шаге 4', !eff.model && 'не найден файл модели .data: укажите его в «Дополнительно»', !eff.exe && 'не найден tNavigator: укажите его в «Дополнительно»'].filter(Boolean) as string[]
   const finished = !!bs && !running && bs.dates.length > 0 && bs.dates.every(x => x.status === 'done' || x.status === 'accepted' || x.status === 'skipped')
   const results = bs ? bs.dates.flatMap(x => Object.values(x.results)) : []
+  const hasSkin = results.some(result => !!result.skin_delta)
   const doneDates = bs ? bs.dates.filter(x => x.status === 'done' || x.status === 'accepted' || x.status === 'skipped').length : 0
   return (
     <section className="card" id="adapt-model-run">
@@ -162,15 +164,19 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
         void guard(async () => {
           await submitLoopMultipliers(id, waiting.map((r, i) => ({
             date: r.date, well: r.well, inc: Number(inputs.get('inc' + i)), d: Number(inputs.get('d' + i)),
+            skin_delta: r.skin_bounds ? Number(inputs.get('skin' + i)) : undefined,
           })))
           setBs(previous => previous ? { ...previous, manual_pending: [] } : previous)
         })
       }}>
         <h3>Мульты для следующей итерации</h3>
-        <table className="data-grid dense"><thead><tr><th>Скважина</th><th>ГДИ</th><th>WPIMULT</th><th>DFAC</th></tr></thead>
+        <table className="data-grid dense"><thead><tr><th>Скважина</th><th>ГДИ</th><th>WPIMULT</th><th>DFAC</th>{manualSkin && <th>Поправка скина</th>}</tr></thead>
           <tbody>{waiting.map((r, i) => <tr key={r.well + r.date}><td><button type="button" className="link" onClick={() => selectStudy(r)}>{r.well}</button></td><td>{r.date}</td>
             <td><input aria-label={'WPIMULT ' + r.well + ' ' + r.date} name={'inc' + i} type="number" min={0} step="any" required defaultValue={r.inc} /></td>
             <td><input aria-label={'DFAC ' + r.well + ' ' + r.date} name={'d' + i} type="number" min={0} step="any" required defaultValue={r.d ?? 0} /></td>
+            {manualSkin && <td>{r.skin_bounds && <input aria-label={'Поправка скина ' + r.well + ' ' + r.date}
+              name={'skin' + i} type="number" step="any" min={r.skin_bounds[0]} max={r.skin_bounds[1]}
+              required defaultValue={r.skin_delta} />}</td>}
           </tr>)}</tbody>
         </table>
         <button disabled={busy} className="primary" type="submit">Применить мульты и продолжить</button>
@@ -212,6 +218,16 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
               onChange={e => upd('early_stop_pct', e.target.value as unknown as number)} />
           </label>
           <label>Максимум повторов после базового прогона<input style={{ width: 70 }} value={o.max_iter ?? ''} onChange={e => upd('max_iter', e.target.value as unknown as number)} /></label>
+          <label title="Поправка прибавляется к исходному скину рабочих соединений. Скин и WPIMULT могут давать близкий отклик, поэтому подбор предпочитает умеренные изменения обоих параметров.">
+            <input type="checkbox" checked={o.tune_skin ?? false} onChange={e => upd('tune_skin', e.target.checked)} />
+            Подбирать скин-фактор
+          </label>
+          {o.tune_skin && <>
+            <label>Поправка скина от<input type="number" max={0} step="any" value={o.skin_min ?? -5}
+              onChange={e => upd('skin_min', Number(e.target.value))} /></label>
+            <label>Поправка скина до<input type="number" min={0} step="any" value={o.skin_max ?? 5}
+              onChange={e => upd('skin_max', Number(e.target.value))} /></label>
+          </>}
           <label>Мера для режимных точек<select value={o.metric} onChange={e => upd('metric', e.target.value as 'regimes' | 'dp2')}>
             {Object.entries(METRIC).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
           {mode === 'dates' && <label>Одна дата (пусто — все)<input style={{ width: 130 }} value={o.date || ''} onChange={e => { upd('date', e.target.value); upd('batch', !e.target.value) }} placeholder="ГГГГ-ММ-ДД" /></label>}
@@ -248,10 +264,10 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
             selectStudy({ date: date.date, well: date.wells.includes(selected.well) ? selected.well : date.wells[0] || '' })
           }} />
         <div className="row"><button disabled={busy} onClick={() => write(0)}>Записать include очереди (все даты)</button></div>
-        <div className="row">
+        {hasSkin ? <p className="muted small">Поправки скина записываются на даты проверенных ГДИ.</p> : <div className="row">
           <label>Одна дата для всех мультов <input type="date" value={incDate} onChange={e => setIncDate(e.target.value)} /></label>
           <button disabled={busy || !incDate} onClick={() => write(0, incDate)}>Записать include на одну дату</button>
-        </div>
+        </div>}
         <p className="muted small">Выбранная дата задаёт начало применения поправок. Ставьте каждый блок после исходных команд этой даты. Дополнительные блоки восстанавливают WPIMULT после реперфорации.</p>
       </details>}
       <h3>Подтверждение по каждому исследованию ГДИ</h3>

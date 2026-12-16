@@ -25,7 +25,7 @@ from .gdi_adapt.selection import chosen_for_kit
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOOPS: Dict[str, dict] = {}
 _ids = itertools.count(1)
-KEYS = ('exe', 'model', 'workdir', 'restart', 'date', 'threshold_pct', 'early_stop_pct', 'max_iter', 'metric', 'wells', 'batch', 'snapshots', 'accept_formula', 'gpu', 'work_min', 'rest_min', 'work_steps', 'copy_ext', 'full_dirs', 'run_mode', 'manual_group', 'target', 'curve_dev_pct')
+KEYS = ('exe', 'model', 'workdir', 'restart', 'date', 'threshold_pct', 'early_stop_pct', 'max_iter', 'metric', 'wells', 'batch', 'snapshots', 'accept_formula', 'gpu', 'work_min', 'rest_min', 'work_steps', 'copy_ext', 'full_dirs', 'run_mode', 'manual_group', 'target', 'curve_dev_pct', 'tune_skin', 'skin_min', 'skin_max')
 
 
 def _find_data(path: str) -> str:
@@ -255,8 +255,12 @@ def start(p, folder: str, opts: dict, sel, cfg: Config) -> dict:
     st = autoloop.LoopSettings(threshold_pct=_num(opts.get('threshold_pct'), float, 10.0), max_iter=_num(opts.get('max_iter'), int, 3),
                                metric=str(opts.get('metric') or 'dp2'), well_threshold=well_thr,
                                early_stop_pct=_num(opts.get('early_stop_pct'), float, 2.0),
+                               tune_skin=bool(opts.get('tune_skin')), skin_min=_num(opts.get('skin_min'), float, -5.0),
+                               skin_max=_num(opts.get('skin_max'), float, 5.0),
                                target=str(opts.get('target') or 'points'), curve_dev_pct=_num(opts.get('curve_dev_pct'), float, 5.0),
                                work_min=_num(opts.get('work_min'), float, 60.0), rest_min=_num(opts.get('rest_min'), float, 30.0), work_steps=_num(opts.get('work_steps'), int, 1))
+    if st.tune_skin and not (-float('inf') < st.skin_min <= 0 <= st.skin_max < float('inf') and st.skin_min < st.skin_max):
+        raise ValueError('Диапазон поправки скина должен быть конечным, содержать ноль и иметь ненулевую ширину.')
     if st.work_min == 0:  # прежняя сохранённая настройка «сутки»: переводим на час во всех режимах
         st.work_min = 60.0
     if st.max_iter < 0 or not 0 <= st.threshold_pct < float('inf') or st.metric not in ('dp2', 'regimes'):
@@ -385,18 +389,24 @@ def batch_include_lines(dates: list, one_date: str = '', model: str = '') -> tup
         for item in sorted(dates, key=lambda x: x['date']):
             when = common or datetime.strptime(item['date'], '%Y-%m-%d')
             for well, result in item['results'].items():
+                if common and item['date'] != one_date and result.get('skin_delta'):
+                    raise ValueError(f'{well}: выгрузите скин на дату проверенного ГДИ ({item["date"]}).')
                 changes[when, well] = result
         if not changes:
             raise ValueError('В очереди пока нет результатов.')
         blocks = schedule_mults.correction_blocks(schedule_mults.read_events(model), changes)
         lines = ['-- Применяйте каждый блок после исходных команд его даты, включая COMPDAT.',
                  '-- Блоки после реперфорации восстанавливают подобранную поправку на изменённых соединениях.']
+        if any(result.get('skin_delta') for result in changes.values()):
+            lines.append('-- CSKIN действует до следующего переопределения этих соединений в COMPDAT или CSKIN.')
         for date, block in blocks.items():
             time = '' if date == date.replace(hour=0, minute=0, second=0, microsecond=0) else f' {date:%H:%M:%S}'
             lines.extend(['DATES', _fmt(date) + time + ' /', '/', *block])
         if not blocks:
             lines.append('-- Исходная модель уже соответствует цели. Поправки не требуются.')
         return lines, len(changes)
+    if any(result.get('skin_delta') for item in dates for result in item['results'].values()):
+        raise ValueError('Для выгрузки CSKIN нужен исходный DATA с расписанием.')
     if one_date:
         try:
             when = datetime.strptime(one_date, '%Y-%m-%d')

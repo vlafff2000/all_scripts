@@ -76,10 +76,12 @@ class MultJournal:
             t *= e['increment']
         return t
 
-    def _append(self, wname, date, increment, dfac, source, state, note) -> dict:
+    def _append(self, wname, date, increment, dfac, source, state, note, skin_delta=None, skin_cells=None) -> dict:
         lst = self.data.setdefault(wname, [])
         e = {'iter': len(lst) + 1, 'date': _iso(date), 'increment': float(increment), 'dfac': dfac, 'source': source,
              'state': state, 'note': note, 'active': True, 'at': datetime.now().isoformat(timespec='seconds')}
+        if skin_delta is not None:
+            e.update(skin_delta=skin_delta, skin_cells=skin_cells)
         lst.append(e)
         e['total'] = self.total(wname)
         return e
@@ -99,7 +101,7 @@ class MultJournal:
             inc = r.pi_mult / prev if prev else r.pi_mult
         else:
             inc = r.pi_mult
-        self._append(w, r.date, inc, r.d, 'auto', state, note)
+        self._append(w, r.date, inc, r.d, 'auto', state, note, getattr(r, 'skin_delta', None), getattr(r, 'skin_cells', None))
         self._save()
         return inc
 
