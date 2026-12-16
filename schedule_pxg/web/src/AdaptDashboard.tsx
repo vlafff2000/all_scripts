@@ -1,5 +1,5 @@
 import { indicatorMarkers } from './adaptIndicator'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { ChartView } from '../../../pxg_core/web-ui/chart/ChartView'
 import { mkAxis, mkChart, mkSeries } from '../../../pxg_core/web-ui/chart/chartBuild'
 import { Tables } from '../../../pxg_core/web-ui/table/Tables'
@@ -13,7 +13,7 @@ const GREEN = { fill: 'E3F4E8', font: '1B6B3A', border: '' }, RED = { fill: 'FBE
 const median = (v: number[]) => { if (!v.length) return null; const s = [...v].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2 }
 
 /** Лучшая итерация скважины с мультами (наименьшая ошибка). */
-const bestIter = (its: LoopIter[], w: string, baselineMet = false): LoopIter | undefined => {
+export const bestIter = (its: LoopIter[], w: string, baselineMet = false): LoopIter | undefined => {
   const candidates = its.filter(i => i.k > 0 && i.mults[w] && i.wells[w]?.err != null)
   const best = candidates.reduce<LoopIter | undefined>((a, b) => !a || b.wells[w].err! < a.wells[w].err! ? b : a, undefined)
   const base = its.find(i => i.k === 0)?.wells[w]
@@ -24,7 +24,28 @@ const bestIter = (its: LoopIter[], w: string, baselineMet = false): LoopIter | u
 
 /** Дашборд автоцикла: сводка по объекту, обзорная таблица со статусами, карточка скважины (итерации, депрессия, индикаторная кривая). */
 export default function AdaptDashboard({ st, well, setWell, write, busy }: { st: LoopState; well: string; setWell: (w: string) => void; write: (k: number) => void; busy: boolean }) {
+  const [view, setView] = useState<'charts' | 'steps' | 'iterations' | 'overview'>('charts')
+  const [run, setRun] = useState<number>()
+  const [query, setQuery] = useState('')
   const its = st.iterations
+  const wellRuns = its.filter(it => it.wells[well])
+  const activeRun = wellRuns.find(it => it.k === run)
+    ?? bestIter(its, well, st.baseline_met?.includes(well)) ?? wellRuns[0]
+  const steps = activeRun?.regime_steps?.[well] ?? []
+  const stepTime = (value: string) => value.replace('T', ' ').slice(0, 19)
+  const stepTable = tableOf('adapt-model-steps', 'Расчётные шаги ГДИ', [
+    ['Шаг TSTEP', 'number', 0], ['Режим ГДИ', 'number', 0], ['Этап', 'text'],
+    ['Начало (модель)', 'text'], ['Конец (модель)', 'text'], ['Минут', 'number', 2],
+    ['Задано, м³/сут', 'number', 1], ['Получено, м³/сут', 'number', 1],
+    ['Pзаб, бар', 'number', 2], ['ΔP, бар', 'number', 2],
+  ], steps.map(step => {
+    const row = activeRun?.wells[well]
+    const point = step.mode - 1
+    return [step.step, step.mode, step.phase === 'rest' ? 'Отдых' : step.sample ? 'Работа · замер' : 'Работа',
+      stepTime(step.start), stepTime(step.end), (Date.parse(step.end + 'Z') - Date.parse(step.start + 'Z')) / 60000,
+      step.q, step.sample ? row?.q_model?.[point] ?? null : null, step.sample ? row?.bhp_model?.[point] ?? null : null,
+      step.sample ? row?.dep_model?.[point] ?? null : null]
+  }))
   const thr = (w: string) => st.thresholds[w] ?? 10
   const baselineMults = its.find(i => i.k === 0)?.wells[well]?.schedule_mults
   const rows = useMemo(() => st.wells.map(w => {
@@ -45,19 +66,20 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
     }
   }, [rows, st, its])
 
+  const visibleRows = rows.filter(row => row.w.toLowerCase().includes(query.trim().toLowerCase()))
   const overview = useMemo<Table>(() => {
     const green: number[] = [], red: number[] = []
-    rows.forEach((r, i) => { if (r.err !== null) (r.err <= thr(r.w) ? green : red).push(i) })
+    visibleRows.forEach((r, i) => { if (r.err !== null) (r.err <= thr(r.w) ? green : red).push(i) })
     const styles: TableStyle[] = [
       ...(green.length ? [{ rows: green, columns: ['c4', 'c8'], ...GREEN }] : []), ...(red.length ? [{ rows: red, columns: ['c4', 'c8'], ...RED }] : [])]
     return tableOf('adapt-loop-overview', 'Обзор скважин (' + st.date + ')',
       [['Скважина', 'text'], ['Ошибка до, %', 'number', 1], ['Лучшая итерация', 'number', 0], ['Поправка WPIMULT', 'number', 4], ['Ошибка после, %', 'number', 1], ['D-фактор', 'text'], ['Порог, %', 'number', 1], ['Pпл модели − ГДИ, бар', 'number', 1], ['Вывод', 'text']],
-      rows.map(r => {
+      visibleRows.map(r => {
         const m = r.best?.mults[r.w]
         return [r.w, r.base, r.best ? r.best.k : r.reachedInBase ? 0 : null, m ? m.inc : null, r.err, m?.d === null || m?.d === undefined ? '—' : m.d.toExponential(2), thr(r.w),
           r.best ? (r.best.wells[r.w].p_res_gap ?? null) : null, r.err === null ? (st.skipped?.[r.w] || 'нет достоверной оценки') : r.err <= thr(r.w) ? 'в пределах порога' : 'выше порога']
       }), 'Цвет подсказка: порог и меру задаёт инженер, решение по скважине за ним.', styles)
-  }, [rows, st])
+  }, [visibleRows, st])
 
   const itTable = useMemo<Table | null>(() => {
     if (!well || !its.length) return null
@@ -161,25 +183,45 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
   const reason = its[0]?.wells[well]?.target_reason
   return (
     <div className="adapt-dash">
-      <h3>Сводка по объекту</h3>
-      <div className="row adapt-tiles">
-        <div className="tile"><b>{sum.wells}</b><span>скважин в цикле</span></div>
-        <div className="tile ok"><b>{sum.inside}</b><span>в пределах порога</span></div>
-        <div className="tile bad"><b>{sum.outside}</b><span>выше порога</span></div>
-        <div className="tile"><b>{fmt(sum.before)} → {fmt(sum.after)}</b><span>медианная ошибка, % (до → после)</span></div>
-        <div className="tile"><b>{sum.runs}</b><span>прогонов модели · {fmt(sum.sec / 60, 0)} мин последний</span></div>
-      </div>
-      {sum.none > 0 && <p className="muted small">Без подтверждённого результата: {sum.none} (см. причины выше).</p>}
-      {st.stop_reason && <p className="note">Причина остановки расчёта этой даты: {st.stop_reason}.</p>}
-      <Tables scope="adapt-loop" tables={[overview]} onRow={(_t, i) => setWell(rows[i].w)} />
-      {itTable && <>
-        <h3>Скважина {well}</h3>
+      <nav className="gdi-detail-views" aria-label="Данные исследования">
+        <button type="button" aria-pressed={view === 'charts'} onClick={() => setView('charts')}>Графики</button>
+        <button type="button" aria-pressed={view === 'steps'} onClick={() => setView('steps')}>Расчётные шаги</button>
+        <button type="button" aria-pressed={view === 'iterations'} onClick={() => setView('iterations')}>Итерации</button>
+        <button type="button" aria-pressed={view === 'overview'} onClick={() => setView('overview')}>Обзор даты</button>
+      </nav>
+      {view === 'overview' && <>
+        <div className="row adapt-tiles">
+          <div className="tile"><b>{sum.wells}</b><span>скважин в цикле</span></div>
+          <div className="tile ok"><b>{sum.inside}</b><span>в пределах порога</span></div>
+          <div className="tile bad"><b>{sum.outside}</b><span>выше порога</span></div>
+          <div className="tile"><b>{fmt(sum.before)} → {fmt(sum.after)}</b><span>медианная ошибка, % (до → после)</span></div>
+          <div className="tile"><b>{sum.runs}</b><span>прогонов · {fmt(sum.sec / 60, 0)} мин последний</span></div>
+        </div>
+        {sum.none > 0 && <p className="muted small">Без подтверждённого результата {sum.none}.</p>}
+        {st.stop_reason && <p className="note">{st.stop_reason}</p>}
+        <label>Поиск по скважинам этой даты <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Номер скважины" /></label>
+        <Tables scope="adapt-loop" tables={[overview]} onRow={(_t, i) => { setWell(visibleRows[i].w); setView('charts') }} />
+      </>}
+      {view === 'steps' && <>
         <div className="row">
-          <label>Скважина<select value={well} onChange={e => setWell(e.target.value)}>{st.wells.map(w => <option key={w} value={w}>{w}</option>)}</select></label>
+          <label>Итерация <select value={activeRun?.k ?? ''} onChange={event => setRun(Number(event.target.value))}>
+            {wellRuns.map(it => <option key={it.k} value={it.k}>{it.k === 0 ? '0 · Исходная модель' : it.k}</option>)}
+          </select></label>
+          {activeRun?.restart != null && <span className="muted small">Шаг рестарта модели {activeRun.restart}</span>}
+        </div>
+        {steps.length ? <>
+          <p className="muted small">Нумерация TSTEP начинается с первого режима ГДИ на выбранную дату. Модельный дебит и давления показаны на конце работы, где считываются замеры.</p>
+          <Tables scope="adapt-model-steps" tables={[stepTable]} onRow={() => setView('charts')} />
+        </> : <p className="note">В сохранённой итерации нет расписания TSTEP. Просмотрите таблицу режимов или запустите расчёт в обновлённой версии.</p>}
+      </>}
+      {view === 'iterations' && itTable && <>
+        <div className="row">
           <button disabled={busy || !rows.some(r => r.err !== null)} onClick={() => write(-1)}>Записать лучшие настройки в include</button>
           {its.filter(i => i.k > 0 && i.mults[well]).map(i => <button key={i.k} disabled={busy} onClick={() => write(i.k)}>Откатить на итерацию {i.k}</button>)}
         </div>
-        <p className="muted small">Откат записывает wpimult_wdfac_loop.inc выбранной итерации в рабочую папку и обновляет журнал мультов; историю итераций не стирает. Include вставляете в модель вы.</p>
+        <Tables scope="adapt-loop-iters" tables={[itTable]} onRow={(_t, i) => { setRun(wellRuns[i].k); setView('steps') }} />
+      </>}
+      {view === 'charts' && <>
         {reason && <p className="muted small">{its[0]?.wells[well]?.calibration_target === 'curve'
           ? 'Цель после базового прогона — кривая A и B. ' : 'Цель — режимные точки. '}{reason}</p>}
         {baselineMults && <div className="note">
@@ -191,7 +233,6 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
           {baselineMults.unsupported && <div>Для {baselineMults.unsupported} значения по соединениям недоступны.</div>}
         </div>}
         {st.stopped?.[well] && <p className="note">{st.stopped[well]}</p>}
-        <Tables scope="adapt-loop-iters" tables={[itTable]} />
         {Array.from(new Set(its.flatMap(it => it.wells[well]?.phase_notes ?? []))).map(note => <p key={note} className="muted small">{note}</p>)}
         <div className="adapt-charts">
           {curves?.map(curve => curve && <div key={curve.id}><ChartView chart={curve} excludeMode={false} onExclude={() => {}} /></div>)}

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import AdaptDashboard from './AdaptDashboard'
+import { useEffect, useState } from 'react'
+import { AdaptWorkspace, type StudySelection } from './AdaptWorkspace'
 import { Tables } from '../../../pxg_core/web-ui/table/Tables'
 import { tableOf } from '../../../pxg_core/web-ui/table/tableBuild'
 import { AdaptRequest, AdaptVerify, BatchState, adaptVerify, LoopInfo, LoopOpts, LoopState, getLoopInfo, getLoopExecutables, controlLoopExecutables, downloadLoopWorkbook, getLoopStatus, loopInclude, pickFile, pickFolder, startLoop, stopLoop, submitLoopMultipliers } from './api'
@@ -15,12 +15,15 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
   const [id, setId] = useState('')
   const [st, setSt] = useState<LoopState | null>(null)
   const [bs, setBs] = useState<BatchState | null>(null)
-  const [selDate, setSelDate] = useState('')
-  const [well, setWell] = useState('')
+  const [selection, setSelection] = useState<StudySelection>({ date: '', well: '' })
+  const selectStudy = (next: StudySelection) => {
+    setSelection(next)
+    document.getElementById('gdi-run-results')?.scrollIntoView({ block: 'nearest' })
+  }
   const [msg, setMsg] = useState('')
   const [ver, setVer] = useState<AdaptVerify | null>(null)
+  const [verifyQuery, setVerifyQuery] = useState('')
   const [busy, setBusy] = useState(false)
-  const timer = useRef<number | undefined>(undefined)
   const guard = async (f: () => Promise<void>) => { setBusy(true); setMsg(''); try { await f() } catch (e) { setMsg((e as Error).message) } finally { setBusy(false) } }
   const upd = <K extends keyof LoopOpts>(k: K, v: LoopOpts[K]) => setO(x => ({ ...x, [k]: v }))
 
@@ -38,28 +41,54 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
     return () => { alive = false; window.clearInterval(timer) }
   }, [info?.search.status])
   useEffect(() => {
-    window.clearInterval(timer.current)
     if (!id) return
-    const tick = () => getLoopStatus(id).then(async s => {
-      if (s.dates) {                                    // очередь по датам: состояние цикла выбранной даты запрашивается отдельно
-        setBs(s as BatchState)
-        const d = selDate || (s.dates.find(x => x.status === 'running') || s.dates[s.dates.length - 1])?.date
-        if (d) { try { setSt(await getLoopStatus(id, d)) } catch { setSt(null) } }
-      } else { setBs(null); setSt(s) }
-      if (s.status !== 'running' && s.status !== 'idle') window.clearInterval(timer.current)     // idle: очередь только создана и готовится (проверка tNavigator, копия RESULTS), опрос нужен
-    }).catch(e => setMsg((e as Error).message))
-    tick()
-    timer.current = window.setInterval(tick, 2500)
-    return () => window.clearInterval(timer.current)
-  }, [id, selDate])
-  useEffect(() => { if (st && (!well || !st.wells.includes(well))) setWell(st.wells[0] || '') }, [st, well])   // скважина другой даты не остаётся выбранной
+    let alive = true
+    let timer: number | undefined
+    const tick = async () => {
+      try {
+        const state = await getLoopStatus(id)
+        if (!alive) return
+        if (state.dates) {
+          setBs(state as BatchState)
+          const date = selection.date || (state.dates.find(item => item.status === 'running')
+            ?? state.dates.find(item => item.runs > 0) ?? state.dates[0])?.date
+          if (date) {
+            const detail = await getLoopStatus(id, date).catch(() => null)
+            if (!alive) return
+            setSt(detail)
+          }
+        } else {
+          setBs(null)
+          setSt(state)
+        }
+        if (state.status === 'running' || state.status === 'idle') timer = window.setTimeout(tick, 2500)
+      } catch (error) {
+        if (alive) {
+          setMsg((error as Error).message)
+          timer = window.setTimeout(tick, 3500)
+        }
+      }
+    }
+    void tick()
+    return () => { alive = false; window.clearTimeout(timer) }
+  }, [id, selection.date])
+
+  const selectedDate = bs ? bs.dates.find(item => item.date === selection.date)
+    ?? bs.dates.find(item => item.status === 'running') ?? bs.dates.find(item => item.runs > 0) ?? bs.dates[0] : null
+  const selectedWells = (bs ? selectedDate?.wells : st?.wells) ?? []
+  const selected = {
+    date: selection.date || selectedDate?.date || st?.date || '',
+    well: selection.well || selectedWells[0] || '',
+  }
+  const verifyRows = (ver?.rows ?? []).filter(row => row.well.toLowerCase().includes(verifyQuery.trim().toLowerCase()))
+  const regimeRows = verifyRows.flatMap(row => row.regimes.map((regime, index) => ({ row, regime, index })))
 
   const d = info?.defaults
   const eff = { exe: o.exe || d?.exe || '', model: o.model || d?.model || '', workdir: o.workdir || d?.workdir || '' }
   const start = () => guard(async () => {
     // пустые поля = «определить само» (сервер подставит найденное); заданное руками уходит как есть
     const r = await startLoop(req(), { ...o, batch: o.batch !== false, threshold_pct: Number(o.threshold_pct), max_iter: Number(o.max_iter), wells })
-    setSt(null); setBs(null); setSelDate(''); setWell(''); setId(r.id)
+    setSt(null); setBs(null); setSelection({ date: '', well: '' }); setVer(null); setId(r.id)
   })
   const exportWorkbook = (format: 'calc' | 'excel') => guard(async () => {
     setMsg(format === 'calc' ? 'Подготавливаю файл LibreOffice. Это может занять некоторое время.' : 'Подготавливаю файл Excel.')
@@ -118,6 +147,10 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
       <div className="row">
         <button className="primary" onClick={start} disabled={busy || running || missing.length > 0}>Запустить адаптацию</button>
         <button onClick={stop} disabled={!running}>Остановить</button>
+        {(bs || st) && <a className="link" href="#gdi-run-results" onClick={event => {
+          event.preventDefault()
+          document.getElementById('gdi-run-results')?.scrollIntoView({ block: 'start' })
+        }}>К результатам</a>}
         {id && <><button type="button" disabled={busy} onClick={() => exportWorkbook('calc')}>Итерации и графики для LibreOffice (.ods)</button>
           <button type="button" disabled={busy} onClick={() => exportWorkbook('excel')}>Итерации и графики для Excel (.xlsm)</button></>}
         {bs && <span className={bs.status === 'failed' ? 'bad' : 'muted'}>{running ? 'Дата ' + Math.min(doneDates + 1, bs.dates.length) + ' из ' + bs.dates.length : STATUS[bs.status]}{bs.message ? ': ' + bs.message : ''}{bs.stop_reason && bs.status !== 'done' ? ' · ' + bs.stop_reason : ''}</span>}
@@ -135,7 +168,7 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
       }}>
         <h3>Мульты для следующей итерации</h3>
         <table className="data-grid dense"><thead><tr><th>Скважина</th><th>ГДИ</th><th>WPIMULT</th><th>DFAC</th></tr></thead>
-          <tbody>{waiting.map((r, i) => <tr key={r.well + r.date}><td>{r.well}</td><td>{r.date}</td>
+          <tbody>{waiting.map((r, i) => <tr key={r.well + r.date}><td><button type="button" className="link" onClick={() => selectStudy(r)}>{r.well}</button></td><td>{r.date}</td>
             <td><input aria-label={'WPIMULT ' + r.well + ' ' + r.date} name={'inc' + i} type="number" min={0} step="any" required defaultValue={r.inc} /></td>
             <td><input aria-label={'DFAC ' + r.well + ' ' + r.date} name={'d' + i} type="number" min={0} step="any" required defaultValue={r.d ?? 0} /></td>
           </tr>)}</tbody>
@@ -201,24 +234,26 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
       {(bs || st)?.work_restart && <p className="muted small">До сверки рабочей копии: {(bs || st)?.work_restart?.date}, шаг {(bs || st)?.work_restart?.step}.</p>}
       {st?.job && running && <p className="muted small">tNavigator: шаг {st.job.step || '…'}, {fmt(st.job.seconds, 0)} с</p>}
       {st?.skipped_dates && st.skipped_dates.length > 0 && <p className="muted small">Один цикл ведётся по одной дате ГДИ: скважины с другой датой ({st.skipped_dates.join(', ')}) пропущены; запустите цикл для их даты отдельно.</p>}
-      {well && st?.iterations.at(-1)?.wells[well]?.phase_notes?.map((note, index) => <p key={index} className="muted small">{well} · {note}</p>)}
-      {st?.stopped && Object.entries(st.stopped).map(([w, r]) => <p key={w} className="muted small">Скв. {w} · {r}</p>)}
-      {st?.skipped && Object.entries(st.skipped).map(([w, r]) => <p key={w} className="muted small">Скв. {w}: {r}</p>)}
-
-      {bs && <>
-        <h3>Очередь по датам ({bs.dates.filter(d => d.status === 'done' || d.status === 'accepted' || d.status === 'skipped').length} из {bs.dates.length})</h3>
-        <Tables scope="adapt-batch" tables={[tableOf('adapt-batch', 'Очередь', [['Дата ГДИ', 'text'], ['Скважин', 'number', 0], ['Статус', 'text'], ['Прогонов', 'number', 0], ['Макс. ошибка, %', 'number', 1], ['Примечание', 'text']],
-          bs.dates.map(d => [d.date, d.wells.length, { queued: 'в очереди', running: 'идёт', done: 'готово', accepted: 'принято по формуле', skipped: 'пропущено', failed: 'ошибка' }[d.status], d.runs,
-            Object.values(d.results).reduce((m, r) => (r.err === null ? m : Math.max(m, r.err)), 0) || null, d.message || '']))]}
-          onRow={(_t, i) => { setSelDate(bs.dates[i].date); setWell('') }} />
-        <p className="muted small">Нажмите на строку, чтобы открыть дашборд этой даты. «Записать include» для очереди собирает один файл по всем датам.</p>
+      {(bs || st) && <AdaptWorkspace batch={bs} loop={st} verification={ver}
+        selected={selected} select={setSelection} busy={busy} write={write} />}
+      {bs && <details>
+        <summary>Очередь по датам и выгрузка include</summary>
+        <Tables scope="adapt-batch" tables={[tableOf('adapt-batch', 'Очередь по датам', [['Дата ГДИ', 'text'], ['Скважин', 'number', 0], ['Статус', 'text'], ['Прогонов', 'number', 0], ['Макс. ошибка, %', 'number', 1], ['Примечание', 'text']],
+          bs.dates.map(d => {
+            const errors = Object.values(d.results).flatMap(r => r.err == null ? [] : [r.err])
+            return [d.date, d.wells.length, { queued: 'в очереди', running: 'идёт', done: 'готово', accepted: 'принято по формуле', skipped: 'пропущено', failed: 'ошибка' }[d.status],
+              d.runs, errors.length ? Math.max(...errors) : null, d.message || '']
+          }))]} onRow={(_t, i) => {
+            const date = bs.dates[i]
+            selectStudy({ date: date.date, well: date.wells.includes(selected.well) ? selected.well : date.wells[0] || '' })
+          }} />
         <div className="row"><button disabled={busy} onClick={() => write(0)}>Записать include очереди (все даты)</button></div>
         <div className="row">
           <label>Одна дата для всех мультов <input type="date" value={incDate} onChange={e => setIncDate(e.target.value)} /></label>
           <button disabled={busy || !incDate} onClick={() => write(0, incDate)}>Записать include на одну дату</button>
         </div>
         <p className="muted small">Выбранная дата задаёт начало применения поправок. Ставьте каждый блок после исходных команд этой даты. Дополнительные блоки восстанавливают WPIMULT после реперфорации.</p>
-      </>}
+      </details>}
       <h3>Подтверждение по каждому исследованию ГДИ</h3>
       <p className="muted small">По каждому исследованию видно, был ли прогон и уложилась ли ошибка по выбранной цели в порог. Подтверждение доступно и во время расчёта.</p>
       <div className="row"><button disabled={busy} onClick={() => guard(async () => setVer(await adaptVerify(req())))}>Показать подтверждение</button>
@@ -226,9 +261,10 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
       {ver && <>
         <p className="lead">Всего исследований: <b>{ver.summary.total}</b>; прогнано на модели: <b>{ver.summary.ran_on_model}</b>; настроены: <b>{ver.summary['настроена']}</b>; не настроены: <b>{ver.summary['не настроена']}</b>;
           приняты по формуле без прогона: {ver.summary['принята по формуле, без прогона']}; не прогонялись: <b>{ver.summary['не прогонялась']}</b>.</p>
+        <label>Поиск в подтверждении <input type="search" value={verifyQuery} onChange={event => setVerifyQuery(event.target.value)} placeholder="Номер скважины" /></label>
         <Tables scope="adapt-verify" tables={[tableOf('adapt-verify', 'Подтверждение', [['Скважина', 'text'], ['Дата ГДИ', 'text'], ['Дата в БД (исправлена)', 'text'], ['Прогнано на модели', 'text'], ['Статус', 'text'],
           ['Ошибка, %', 'number', 1], ['Порог, %', 'number', 1], ['Итерация', 'number', 0], ['Мульт', 'number', 3], ['Режимов', 'number', 0], ['Причина', 'text']],
-          ver.rows.map(r => [r.well, r.date, r.date_orig, r.ran_on_model ? 'да' : 'нет', r.status, r.err_pct, r.threshold_pct, r.iteration, r.pi_mult, r.regimes.length || null, r.reason]))]} />
+          verifyRows.map(r => [r.well, r.date, r.date_orig, r.ran_on_model ? 'да' : 'нет', r.status, r.err_pct, r.threshold_pct, r.iteration, r.pi_mult, r.regimes.length || null, r.reason]))]} onRow={(_t, i) => selectStudy(verifyRows[i])} />
         <h4>Давления и дебит по режимам: ГДИ и модель до и после настройки</h4>
         <p className="muted small">Давления абсолютные, бар; дебит, м³/сут. «До» - прогон исходной модели с действующими коэффициентами из расписания (его нет, если исследование принято по формуле без прогона); «после» - лучший прогон. Прочерк: значения нет, а не ноль.</p>
         <Tables scope="adapt-regimes" tables={[tableOf('adapt-regimes', 'Давления и дебит по режимам', [['Скважина', 'text'], ['Дата ГДИ', 'text'], ['Режим', 'number', 0], ['Дебит, м³/сут', 'number', 1],
@@ -237,10 +273,9 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
           ['Pпл модели после, бар', 'number', 2], ['Pзаб модели после, бар', 'number', 2], ['Депрессия модели после, бар', 'number', 2],
           ['Отклонение от замера, %', 'number', 1], ['Достигнутый дебит, м³/сут', 'number', 1],
           ['ΔP² по кривой при дебите модели, бар²', 'number', 2], ['Отклонение ΔP² от кривой, %', 'number', 1]],
-          ver.rows.flatMap(r => r.regimes.map((x, i) => [r.well, r.date, i + 1, x.q, x.p_res_gdi, x.bhp_gdi, x.dep_gdi, x.p_res_model_before, x.bhp_model_before, x.dep_model_before,
-            x.p_res_model, x.bhp_model, x.dep_model, x.err_pct, x.q_model ?? null, x.dp2_curve ?? null, x.err_curve_pct ?? null])))]} />
+          regimeRows.map(({ row: r, regime: x, index: i }) => [r.well, r.date, i + 1, x.q, x.p_res_gdi, x.bhp_gdi, x.dep_gdi, x.p_res_model_before, x.bhp_model_before, x.dep_model_before,
+            x.p_res_model, x.bhp_model, x.dep_model, x.err_pct, x.q_model ?? null, x.dp2_curve ?? null, x.err_curve_pct ?? null]))]} onRow={(_t, i) => selectStudy(regimeRows[i].row)} />
       </>}
-      {st && st.iterations.length > 0 && <AdaptDashboard st={st} well={well} setWell={setWell} write={write} busy={busy} />}
     </section>
   )
 }

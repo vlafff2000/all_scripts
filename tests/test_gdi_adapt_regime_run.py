@@ -130,6 +130,17 @@ class TestSchedule(unittest.TestCase):
         self.assertTrue(text.rstrip().split('\n')[-1].startswith('-- GDM-ADAPT'))
         self.assertEqual(len(scan_dates(text.split('\n'))), 4)
 
+    def test_report_lists_work_substeps_and_rest(self):
+        _, steps, _ = rr.build_test_schedule(SCHED, START, {'A': [300000, 400000], 'B': [250000]},
+                                             work_min=60, rest_min=30, work_steps=2)
+        report = rr.report_schedule(steps)
+        self.assertEqual([(r['step'], r['mode'], r['phase'], r['sample']) for r in report['A']],
+                         [(1, 1, 'work', False), (2, 1, 'work', True), (3, 1, 'rest', False),
+                          (4, 2, 'work', False), (5, 2, 'work', True), (6, 2, 'rest', False)])
+        self.assertEqual(report['A'][4]['end'], '2014-01-14T02:30:00')
+        self.assertEqual(report['A'][2]['q'], 0)
+        self.assertEqual(len(report['B']), 3)
+
     def test_timed_regimes_work_and_shut_via_tstep(self):
         # режим как при реальном ГДИ: час работы на дебите режима, 30 минут остановки (WELOPEN SHUT), затем следующий режим
         text, steps, rep = rr.build_test_schedule(SCHED, START, {'A': [300000.0, 400000.0], 'B': [250000.0]}, None,

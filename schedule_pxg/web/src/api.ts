@@ -463,7 +463,10 @@ export interface LoopWell {
   ab_q_scale?: number; snapshot_error?: string; phase_notes?: string[]
 }
 export interface LoopMult { inc: number; d: number | null; source?: string; problems?: string[] }
-export interface LoopIter { k: number; label: string; mults: Record<string, LoopMult>; wells: Record<string, LoopWell>; at: string }
+export interface LoopStep {
+  mode: number; step: number; phase: 'work' | 'rest'; start: string; end: string; q: number; sample: boolean
+}
+export interface LoopIter { restart?: number | null; regime_steps?: Record<string, LoopStep[]>; k: number; label: string; mults: Record<string, LoopMult>; wells: Record<string, LoopWell>; at: string }
 interface RestartStatus { gpu_note?: string; source_restart?: { step: number; date: string }; work_restart?: { step: number; date: string } }
 export interface LoopState extends RestartStatus {
   id: string; status: 'idle' | 'running' | 'done' | 'failed' | 'cancelled'; message: string; stop_reason: string; date: string; wells: string[]
@@ -489,7 +492,7 @@ export const controlLoopExecutables = (action: 'start' | 'stop') => call<Executa
 export const startLoop = (b: AdaptRequest, loop: Partial<LoopOpts>) => call<{ id: string }>('/api/adapt/loop/start', post({ ...b, loop }))
 export interface BatchDate { date: string; wells: string[]; status: 'queued' | 'running' | 'done' | 'accepted' | 'skipped' | 'failed'; runs: number; message?: string
   results: Record<string, { err: number | null; inc: number; d: number | null; k: number; source: string }> }
-export interface BatchState extends RestartStatus { manual_pending?: { date: string; well: string; inc: number; d: number | null }[]; id: string; status: LoopState['status']; message: string; stop_reason: string; dates: BatchDate[] }
+export interface BatchState extends RestartStatus { thresholds?: Record<string, number>; manual_pending?: { date: string; well: string; inc: number; d: number | null }[]; id: string; status: LoopState['status']; message: string; stop_reason: string; dates: BatchDate[] }
 export const getLoopStatus = (id: string, date = '') => call<LoopState & Partial<BatchState>>('/api/adapt/loop/status?' + new URLSearchParams(date ? { id, date } : { id }))
 export const submitLoopMultipliers = (id: string, rows: { date: string; well: string; inc: number; d: number }[]) =>
   call<{ ok: boolean }>('/api/adapt/loop/manual', post({ id, rows }))

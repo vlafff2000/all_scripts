@@ -149,6 +149,19 @@ def _restore(workdir: str) -> None:
     if st.get('status') in ('running', 'idle'):                       # расчёт оборвался вместе с программой
         st['status'] = 'cancelled'
         st['message'] = 'программа перезапускалась: расчёт не идёт, результаты ниже прочитаны с диска'
+    if 'thresholds' not in st:
+        # В старых очередях индивидуальные пороги записывались в отчётах отдельных дат.
+        thresholds = {}
+        for item in st['dates']:
+            try:
+                date = datetime.strptime(item['date'], '%Y-%m-%d').date().isoformat()
+                with open(os.path.join(workdir, f'loop_{date}.json'), encoding='utf-8') as f:
+                    report = json.load(f)
+                if report.get('run_id') == st.get('run_id'):
+                    thresholds.update(report.get('thresholds') or {})
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+        st['thresholds'] = thresholds
     LOOPS['restored'] = {'batch': True, 'loop': _Restored(workdir, st), 'runner': None, 'jobs': []}
 
 
