@@ -55,8 +55,8 @@ class LoopSettings:
     rest_min: float = 30.0                      # остановка после каждого режима, мин
     target: str = 'points'                      # points | auto_curve
     tune_skin: bool = False
-    skin_min: float = -5.0
-    skin_max: float = 5.0
+    skin_abs_min: float = 0.0
+    skin_abs_max: float = 150.0
     curve_dev_pct: float = 5.0                   # максимальное отклонение точки от A·Q+B·Q² для переключения
 
     def thr(self, w: str) -> float:
@@ -239,6 +239,7 @@ def response_correction(pair, row, history, settings, bounds, damping=1.0, initi
 
     skin_bounds = pair.get('skin_bounds')
     parameters = 3 if skin_bounds else 2
+    skin_step = pair.get('skin_step', 5.0)
 
     if skin_bounds:
         curve = row.get('target_used') == 'curve'
@@ -263,7 +264,7 @@ def response_correction(pair, row, history, settings, bounds, damping=1.0, initi
             return None
         values = np.log(np.asarray(values, dtype=float))
         if skin_bounds:
-            values = np.insert(values, 2, mult['skin_delta'] / 5.0)
+            values = np.insert(values, 2, mult['skin_delta'] / skin_step)
         return values
 
     base = vector(pair, row)
@@ -301,7 +302,7 @@ def response_correction(pair, row, history, settings, bounds, damping=1.0, initi
     candidate = dict(pair, inc=float(np.clip(pair['inc'] * math.exp(step[0]), lo, hi)),
                      d=float(np.clip(pair['d'] * math.exp(step[1]), d_lo, d_hi)))
     if skin_bounds:
-        candidate['skin_delta'] = float(np.clip(pair['skin_delta'] + 5.0 * step[2], *skin_bounds))
+        candidate['skin_delta'] = float(np.clip(pair['skin_delta'] + skin_step * step[2], *skin_bounds))
     return candidate
 
 
@@ -346,7 +347,7 @@ def explore_pair(best, tried, bounds):
     for step in (0.05, 0.02, 0.01, 0.005, 0.001, 0.0001):
         for direction in (1, -1):
             if best.get('skin_bounds'):
-                skin = float(np.clip(best['skin_delta'] + direction * 5.0 * step, *best['skin_bounds']))
+                skin = float(np.clip(best['skin_delta'] + direction * best.get('skin_step', 5.0) * step, *best['skin_bounds']))
                 pair = dict(best, skin_delta=skin)
                 if pair_key(pair) not in tried:
                     return pair
@@ -372,30 +373,30 @@ def _start_d(snap) -> Optional[float]:
         return None
 
 
-def fit_start(gdi, snap, pvt, cfg, settings, schedule_pi=None, skin_snap=None):
+def fit_start(gdi, snap, pvt, cfg, settings, schedule_connections=None, skin_snap=None):
     """Формульный старт и метаданные пробы для записи абсолютных CSKIN."""
     notes = []
-    use_skin = False
+    bounds = None
     if settings.tune_skin:
-        # Снимки из калькулятора могут не содержать адресов соединений и
-        # включают геометрический радиус, тогда как RSM даёт эффективный CTFAC.
+        # RSM даёт эффективный CTFAC и адреса рабочих соединений.
         connections = [' '.join(cell.split()) for cell in getattr(skin_snap, 'connections', ())]
-        if connections and set(connections) <= (schedule_pi or {}).keys():
-            scale = np.array([schedule_pi[cell] for cell in connections])
-            if np.isfinite(scale).all() and (scale > 0).all():
+        if connections and set(connections) <= (schedule_connections or {}).keys():
+            pi, skin = np.array([schedule_connections[cell] for cell in connections]).T
+            if np.isfinite(pi).all() and (pi > 0).all() and np.isfinite(skin).all():
                 # 2πβ·KH/CTFAC даёт знаменатель, поделённый на исходный WPIMULT.
-                # Приводим поправку скина к тому же масштабу.
-                skin_snap.skin_scale = 1.0 / scale
-                use_skin = True
-        if not use_skin:
+                skin_snap.skin_scale = 1.0 / pi
+                # Одна поправка должна уложить итоговый скин каждого соединения в диапазон.
+                bounds = (float(settings.skin_abs_min - skin.min()),
+                          float(settings.skin_abs_max - skin.max()))
+        if bounds is None:
             notes.append('Скин не подбирался. Нужны данные RSM и соответствующие им соединения COMPDAT.')
-    bounds = (settings.skin_min, settings.skin_max) if use_skin else None
-    fit = (adapt_well(gdi, skin_snap, pvt, cfg, skin_bounds=bounds) if use_skin
+    fit = (adapt_well(gdi, skin_snap, pvt, cfg, skin_bounds=bounds) if bounds is not None
            else adapt_well(gdi, snap, pvt, cfg))
     pair = {'inc': float(fit.pi_mult), 'd': float(fit.d), 'source': 'ГДМ (формула)',
             'problems': list(fit.problems), 'notes': [*fit.notes, *notes]}
     if getattr(fit, 'skin_bounds', None):
-        pair.update(skin_delta=fit.skin_delta, skin_bounds=list(fit.skin_bounds), skin_cells=list(connections))
+        pair.update(skin_delta=fit.skin_delta, skin_bounds=list(fit.skin_bounds),
+                    skin_cells=connections, skin_step=fit.skin_step)
     return pair
 
 
@@ -421,7 +422,7 @@ class AutoLoop:
         self.snapshots: dict = dict(snapshots or {})
         self.skin_snaps = {}
         self.schedule_events = []
-        self.schedule_pi = {}
+        self.schedule_connections = {}
         self.tag = tag
         self.phase_cells = None
         if getattr(pvt, 'source', None):
@@ -541,7 +542,7 @@ class AutoLoop:
                     self.phase_cells.attach(skin_snap, g, self.cfg)
                 target = self.targets.get(w, curve_target.Target())
                 out[w] = fit_start(target.for_fit(g, self.cfg.ab_q_units), snap, self.pvt, self.cfg, self.st,
-                                   self.schedule_pi.get((self.start, w)), skin_snap)
+                                   self.schedule_connections.get((self.start, w)), skin_snap)
             except PhaseMismatch as e:
                 self.state.setdefault('skipped', {})[w] = str(e)
                 continue
@@ -568,7 +569,7 @@ class AutoLoop:
             studies = [(self.start, w) for w in self.gdis]
             if self.st.tune_skin:
                 self.schedule_events = list(schedule_mults.read_events(self.model_data))
-                self.schedule_pi = schedule_mults.skin_connections(self.schedule_events, studies)
+                self.schedule_connections = schedule_mults.skin_connections(self.schedule_events, studies)
             if original is None:
                 events = self.schedule_events if self.st.tune_skin else schedule_mults.read_events(self.model_data)
                 original = schedule_mults.baseline(events, studies)

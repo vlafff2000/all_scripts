@@ -25,7 +25,7 @@ from .gdi_adapt.selection import chosen_for_kit
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOOPS: Dict[str, dict] = {}
 _ids = itertools.count(1)
-KEYS = ('exe', 'model', 'workdir', 'restart', 'date', 'threshold_pct', 'early_stop_pct', 'max_iter', 'metric', 'wells', 'batch', 'snapshots', 'accept_formula', 'gpu', 'work_min', 'rest_min', 'work_steps', 'copy_ext', 'full_dirs', 'run_mode', 'manual_group', 'target', 'curve_dev_pct', 'tune_skin', 'skin_min', 'skin_max')
+KEYS = ('exe', 'model', 'workdir', 'restart', 'date', 'threshold_pct', 'early_stop_pct', 'max_iter', 'metric', 'wells', 'batch', 'snapshots', 'accept_formula', 'gpu', 'work_min', 'rest_min', 'work_steps', 'copy_ext', 'full_dirs', 'run_mode', 'manual_group', 'target', 'curve_dev_pct', 'tune_skin', 'skin_abs_min', 'skin_abs_max')
 
 
 def _find_data(path: str) -> str:
@@ -255,12 +255,13 @@ def start(p, folder: str, opts: dict, sel, cfg: Config) -> dict:
     st = autoloop.LoopSettings(threshold_pct=_num(opts.get('threshold_pct'), float, 10.0), max_iter=_num(opts.get('max_iter'), int, 3),
                                metric=str(opts.get('metric') or 'dp2'), well_threshold=well_thr,
                                early_stop_pct=_num(opts.get('early_stop_pct'), float, 2.0),
-                               tune_skin=bool(opts.get('tune_skin')), skin_min=_num(opts.get('skin_min'), float, -5.0),
-                               skin_max=_num(opts.get('skin_max'), float, 5.0),
+                               tune_skin=bool(opts.get('tune_skin')),
+                               skin_abs_min=_num(opts.get('skin_abs_min'), float, autoloop.LoopSettings.skin_abs_min),
+                               skin_abs_max=_num(opts.get('skin_abs_max'), float, autoloop.LoopSettings.skin_abs_max),
                                target=str(opts.get('target') or 'points'), curve_dev_pct=_num(opts.get('curve_dev_pct'), float, 5.0),
                                work_min=_num(opts.get('work_min'), float, 60.0), rest_min=_num(opts.get('rest_min'), float, 30.0), work_steps=_num(opts.get('work_steps'), int, 1))
-    if st.tune_skin and not (-float('inf') < st.skin_min <= 0 <= st.skin_max < float('inf') and st.skin_min < st.skin_max):
-        raise ValueError('Диапазон поправки скина должен быть конечным, содержать ноль и иметь ненулевую ширину.')
+    if st.tune_skin and not (-float('inf') < st.skin_abs_min < st.skin_abs_max < float('inf')):
+        raise ValueError('Задайте конечные границы итогового скина. Нижняя граница должна быть меньше верхней.')
     if st.work_min == 0:  # прежняя сохранённая настройка «сутки»: переводим на час во всех режимах
         st.work_min = 60.0
     if st.max_iter < 0 or not 0 <= st.threshold_pct < float('inf') or st.metric not in ('dp2', 'regimes'):
