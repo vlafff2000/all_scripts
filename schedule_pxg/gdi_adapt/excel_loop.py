@@ -128,12 +128,45 @@ def workbook(states, *, macros=False):
     def squared_difference(pressure, bottom):
         return pressure * pressure - bottom * bottom if finite(pressure) and finite(bottom) else None
 
+    def drawdown(measurement, source, index):
+        dep = at(measurement.get(f'dep_{source}') or [], index)
+        if finite(dep):
+            return dep
+        pressure = at(measurement.get(f'p_res_{source}') or [], index)
+        bottom = at(measurement.get(f'bhp_{source}') or [], index)
+        return pressure - bottom if finite(pressure) and finite(bottom) else None
+
+    def drawdown_points(rates, depressions):
+        return sorted(((q / 1000, dep) for q, dep in zip(rates, depressions)
+                       if finite(q) and q >= 0), key=lambda point: point[0])
+
+    first_drawdowns = []
+    points.write_row(0, 4, ['Расход ГДИ, тыс. м³/сут', 'Депрессия ГДИ, бар',
+                             'Расход модели, тыс. м³/сут', 'Депрессия модели, бар'])
     for i, (well, date, iterations, *_rest) in enumerate(studies):
         measurements = [it['wells'][well] for it in iterations]
+        actual_rates, actual_depressions = [], []
+        for n in range(max_points):
+            rates = (at(measurement.get('q') or [], n) for measurement in measurements)
+            actual_rates.append(next((rate for rate in rates if finite(rate)), None))
+            values = (drawdown(measurement, 'gdi', n) for measurement in measurements)
+            actual_depressions.append(next((value for value in values if finite(value)), None))
+        actual_points = drawdown_points(actual_rates, actual_depressions)
         for j, it in enumerate(iterations):
             w = it['wells'][well]
             q = w.get('q') or []
             model_q = w.get('q_model') or q
+            model_points = drawdown_points(model_q, (drawdown(w, 'model', n) for n in range(len(model_q))))
+            if i == 0:
+                first_drawdowns.append(model_points)
+                if j == 0:
+                    first_measurements = actual_points
+            for col, pairs in [(4, actual_points), (6, model_points)]:
+                for n, (rate, dep) in enumerate(pairs):
+                    row = 1 + (i * block + j) * max_points + n
+                    points.write_number(row, col, rate)
+                    if finite(dep):
+                        points.write_number(row, col + 1, dep)
             for n in range(max_points):
                 row = 1 + (i * block + j) * max_points + n
                 actual_q, actual_dp2 = None, None
@@ -255,5 +288,38 @@ def workbook(states, *, macros=False):
     error.set_x_axis({'name': 'Итерация', 'num_format': '0.000'})
     error.set_y_axis({'name': 'Ошибка, %', 'num_format': '0.000'})
     ws.insert_chart(start_chart + 20, 0, error, {'x_scale': 1.2, 'y_scale': 1.2})
+    # Отдельные X и Y каждой итерации сохраняют фактически достигнутый модельный расход.
+    drawdown_chart = wb.add_chart({'type': 'scatter', 'subtype': 'straight_with_markers'})
+    drawdown_start = point_start + 7 + block + 4
+    study_start = f'2+(Обзор!$I$1-1)*{block}*{max_points}'
+    selected_offset = f'(MATCH(Обзор!$J$1,Обзор!$A$6:$A${block+5},0)-1)*{max_points}'
+    drawdown_series = [('ГДИ', 'E', 'F', '0', '#F5A000', first_measurements)]
+    drawdown_series += [
+        ([calc.name, 0, j + 2], 'G', 'H', str(j * max_points), '#AAB6BF',
+         at(first_drawdowns, j) or []) for j in range(block)
+    ]
+    drawdown_series.append(('Выбранная итерация', 'G', 'H', selected_offset, '#007F9A', first_drawdowns[-1]))
+    for j, (name, x_source, y_source, offset, color, initial) in enumerate(drawdown_series):
+        x_col = drawdown_start + j * 2
+        y_col = x_col + 1
+        for n in range(max_points):
+            index = f'{study_start}+{offset}+{n}'
+            for component, source in enumerate((x_source, y_source)):
+                cell = f'INDEX(Режимы!{source}:{source},{index})'
+                value = initial[n][component] if n < len(initial) else None
+                calc.write_formula(n + 1, x_col + component, f'=IFERROR(IF(ISBLANK({cell}),NA(),{cell}),NA())',
+                                   None, value if finite(value) else '#N/A')
+        highlighted = j == 0 or j == len(drawdown_series) - 1
+        drawdown_chart.add_series({'name': name, 'categories': [calc.name, 1, x_col, max_points, x_col],
+                                   'values': [calc.name, 1, y_col, max_points, y_col],
+                                   'line': {'color': color, 'width': 2.5 if highlighted else 1},
+                                   'marker': {'type': 'circle', 'size': 7 if highlighted else 4,
+                                              'border': {'color': color}, 'fill': {'color': color}}})
+    drawdown_chart.set_title({'name': 'Депрессия от расхода газа'})
+    drawdown_chart.set_x_axis({'name': 'Q, тыс. м³/сут', 'num_format': '0.000'})
+    drawdown_chart.set_y_axis({'name': 'Депрессия ΔP, бар', 'num_format': '0.000'})
+    drawdown_chart.show_blanks_as('gap')
+    drawdown_chart.show_hidden_data()
+    ws.insert_chart(start_chart + 20, 8, drawdown_chart, {'x_scale': 1.2, 'y_scale': 1.2})
     wb.close()
     return buffer.getvalue()

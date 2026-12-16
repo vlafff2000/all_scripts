@@ -15,13 +15,16 @@ def _study(well, date, adjustment, iterations):
     for k in iterations:
         model = {
             'q': [100000, 200000, 300000],
-            'q_model': [110000, 210000, 310000],
+            'q_model': [110000 + 1000 * k, 210000, 310000],
+            'dep_model': [1 + adjustment + k, None, 3 + adjustment + k],
+            'p_res_model': [60, 55 + k, None], 'bhp_model': [50, 50, None],
             'dp2_model': [90 + adjustment + k, 210 + adjustment + k, 350 + adjustment + k],
             'a_gdi': 1, 'b_gdi': .001, 'a_model': 2, 'b_model': .002,
             'err': 10 + adjustment + k, 'err_dp2': 11 + adjustment + k,
         }
         # В старых базовых отчётах замеры могли присутствовать только на следующей итерации.
         if k:
+            model['dep_gdi'] = [2 + adjustment, 4 + adjustment, 6 + adjustment]
             model['dp2_gdi'] = [100 + adjustment, 220 + adjustment, 360 + adjustment]
         records.append({'k': k, 'wells': {well: model}, 'mults': {well: {'inc': 1.234567, 'd': .00000456}}})
     return {'date': date, 'wells': [well], 'thresholds': {well: 2}, 'iterations': records}
@@ -57,13 +60,18 @@ def test_calc_changes_study_and_shows_actual_regime_points(tmp_path):
     calc = result_book['Расчёт графиков']
     assert calc['G2'].value == 100                 # заданный дебит ГДИ, тыс. м³/сут
     assert calc['H2'].value == 150                 # фактическая точка ГДИ
-    assert calc['I2'].value == 110                 # достигнутый модельный дебит
+    assert calc['I2'].value == 112                 # достигнутый модельный дебит
     assert calc['J2'].value == 142                 # точка выбранной итерации
     assert calc['K2'].value == pytest.approx(1.5)  # ΔP²/Q ГДИ
-    assert calc['L2'].value == pytest.approx(142 / 110)
+    assert calc['L2'].value == pytest.approx(142 / 112)
+    assert calc['T2'].value == 100
+    assert calc['U2'].value == 52
+    assert calc['Z2'].value == 112
+    assert calc['AA2'].value == 53
+    assert calc['AA3'].value == 7  # при отсутствии готовой ΔP берём Pпл − Pзаб
 
 
-def test_excel_macro_buttons_and_all_three_charts():
+def test_excel_macro_buttons_and_all_four_charts():
     import zipfile
 
     states = [_study('1', '2025-01-01', 0, [0, 1]),
@@ -76,7 +84,17 @@ def test_excel_macro_buttons_and_all_three_charts():
         assert b'<c:plotVisOnly val="1"/>' not in archive.read('xl/charts/chart1.xml')
         assert b'<c:plotVisOnly val="1"/>' not in archive.read('xl/charts/chart2.xml')
     book = openpyxl.load_workbook(io.BytesIO(content), keep_vba=True)
-    assert len(book['Обзор']._charts) == 3
+    assert len(book['Обзор']._charts) == 4
+    drawdown = book['Обзор']._charts[3]
+    assert len(drawdown.series) == 4
+    source = book['Расчёт графиков']
+    for series in drawdown.series:
+        for reference in (series.xVal.numRef.f, series.yVal.numRef.f):
+            first_cell = reference.split('!')[-1].split(':')[0].replace('$', '')
+            assert 'Обзор!$I$1' in source[first_cell].value
+    assert 'MATCH(Обзор!$J$1' in source['AA2'].value
+    values = openpyxl.load_workbook(io.BytesIO(content), data_only=True)['Расчёт графиков']
+    assert [values[cell].value for cell in ('T2', 'U2', 'Z2', 'AA2', 'AA3')] == [100, 2, 111, 2, 6]
     assert {v.formula1 for v in book['Обзор'].data_validations.dataValidation} == {'LoopStudies', 'LoopIterations'}
     assert book['Обзор']['B1'].font.sz >= 16
 
@@ -101,7 +119,7 @@ def test_calc_document_has_buttons_and_embedded_basic():
               'form': 'urn:oasis:names:tc:opendocument:xmlns:form:1.0'}
         assert len(root.findall('.//form:button', ns)) == 2
         assert len(root.findall('.//draw:control', ns)) == 2
-        assert len([name for name in archive.namelist() if name.startswith('Object ') and name.endswith('/content.xml')]) == 3
+        assert len([name for name in archive.namelist() if name.startswith('Object ') and name.endswith('/content.xml')]) == 4
 
 
 @pytest.mark.skipif(not os.environ.get('GDI_TEST_FULL_SOFFICE'), reason='Нужна полная LibreOffice для выполнения Basic')

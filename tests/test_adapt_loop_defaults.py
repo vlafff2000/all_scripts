@@ -184,7 +184,7 @@ def test_excel_exports_all_dates_and_live_charts(tmp_path, monkeypatch):
     wb = load_workbook(io.BytesIO(response.content))
     assert wb['Все итерации'].max_row == 5
     dashboard = wb['Обзор']
-    assert len(dashboard._charts) == 3
+    assert len(dashboard._charts) == 4
     assert {v.formula1 for v in dashboard.data_validations.dataValidation} == {'LoopStudies', 'LoopIterations'}
     assert dashboard['A6'].value.startswith('=IFERROR')
     assert dashboard['A7'].value.startswith('=IFERROR')

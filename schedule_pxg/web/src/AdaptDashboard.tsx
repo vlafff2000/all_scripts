@@ -113,11 +113,45 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
     })
   }, [its, well])
 
+  const drawdown = useMemo(() => {
+    const records = its.filter(it => it.wells[well])
+    if (!records.length) return null
+    const reference = records[0].wells[well]
+    const finite = (value: number | null | undefined): value is number => typeof value === 'number' && Number.isFinite(value)
+    const series = (name: string, slot: number, dashed: boolean, rates: (number | null)[], depressions: (number | null)[]) => {
+      const pairs = rates.map((rate, index) => ({ rate, value: depressions[index] }))
+        .filter((pair): pair is { rate: number; value: number | null } => finite(pair.rate) && pair.rate >= 0)
+        .sort((a, b) => a.rate - b.rate)
+      if (!pairs.some(pair => finite(pair.value))) return []
+      const line = mkSeries({ name, slot, dashed, x: pairs.map(pair => pair.rate / 1000),
+        y: pairs.map(pair => finite(pair.value) ? pair.value : null) })
+      return [{ ...line, markers: true }]
+    }
+    const measurement = (record: LoopIter, source: 'gdi' | 'model', index: number) => {
+      const row = record.wells[well]
+      const saved = row[`dep_${source}`]?.[index]
+      if (finite(saved)) return saved
+      const pressure = row[`p_res_${source}`]?.[index]
+      const bottom = row[`bhp_${source}`]?.[index]
+      return finite(pressure) && finite(bottom) ? pressure - bottom : null
+    }
+    const actual = reference.q.map((_, i) => records.map(it => measurement(it, 'gdi', i)).find(finite) ?? null)
+    const curves = series('ГДИ', 3, false, reference.q, actual)
+    records.forEach((it, i) => {
+      const row = it.wells[well]
+      const rates = row.q_model?.length ? row.q_model : row.q
+      curves.push(...series(it.k === 0 ? 'модель до адаптации' : 'итерация ' + it.k, it.k === 0 ? 5 : i - 1,
+        it.k === 0, rates, rates.map((_, j) => measurement(it, 'model', j))))
+    })
+    return mkChart('loop-drawdown', 'Депрессия от расхода газа, скв. ' + well,
+      mkAxis('Расход газа', 'тыс. м³/сут'), mkAxis('Депрессия ΔP', 'бар'), curves)
+  }, [its, well])
+
   const errs = useMemo(() => {
     const curve = its[0]?.wells[well]?.calibration_target === 'curve'
     const error = (it: LoopIter) => curve ? it.wells[well]?.err_curve : it.wells[well]?.err
     const pts = its.filter(i => error(i) != null)
-    if (pts.length < 2) return null
+    if (!pts.length) return null
     const y = pts.map(i => error(i) as number)
     return mkChart('loop-err', 'Ошибка по итерациям, скв. ' + well, mkAxis('Итерация'), mkAxis(curve ? 'ΔP² по кривой A и B' : METRIC[st.metric] || 'ошибка', '%', 'value', { from_zero: true }), [
       mkSeries({ name: 'ошибка', kind: 'points', slot: 0, x: pts.map(i => i.k), y }), { ...mkSeries({ name: 'линия', slot: 0, x: pts.map(i => i.k), y }), legend: false },
@@ -162,6 +196,9 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
         <div className="adapt-charts">
           {curves?.map(curve => curve && <div key={curve.id}><ChartView chart={curve} excludeMode={false} onExclude={() => {}} /></div>)}
           {errs && <div><ChartView chart={errs} excludeMode={false} onExclude={() => {}} /></div>}
+          {drawdown && <div>{drawdown.series.length > 0
+            ? <ChartView chart={drawdown} excludeMode={false} onExclude={() => {}} />
+            : <p className="note">Депрессия от расхода газа. В этом расчёте нет сохранённых точек депрессии.</p>}</div>}
         </div>
       </>}
     </div>
