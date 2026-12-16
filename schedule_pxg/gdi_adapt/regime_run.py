@@ -145,6 +145,30 @@ class RegimeStep:
     q: float                     # дебит газа, ст. м³/сут
     end: datetime                # конец режима (на этой дате читаются давления)
 
+    work_start: Optional[datetime] = None
+    work_steps: int = 1
+    rest_end: Optional[datetime] = None
+
+
+def report_schedule(steps: Sequence[RegimeStep]) -> dict:
+    """Команды TSTEP по скважинам. Номер шага отсчитывается от начала режимов на дату ГДИ."""
+    out = {}
+    for step in steps:
+        if step.work_start is None:
+            continue
+        dt = (step.end - step.work_start) / step.work_steps
+        ordinal = step.k * (step.work_steps + bool(step.rest_end))
+        rows = out.setdefault(step.well, [])
+        for i in range(step.work_steps):
+            end = step.end if i + 1 == step.work_steps else step.work_start + (i + 1) * dt
+            rows.append(dict(mode=step.k + 1, step=ordinal + i + 1, phase='work',
+                             start=(step.work_start + i * dt).isoformat(), end=end.isoformat(),
+                             q=step.q, sample=i + 1 == step.work_steps))
+        if step.rest_end:
+            rows.append(dict(mode=step.k + 1, step=ordinal + step.work_steps + 1, phase='rest',
+                             start=step.end.isoformat(), end=step.rest_end.isoformat(), q=0, sample=False))
+    return out
+
 
 def build_test_schedule(text: str, start: datetime, regimes: Dict[str, Sequence[float]], mults: Optional[list] = None,
                         step_days: int = 1, extra_lines: Sequence[str] = (), prior_text: str = '', work_min: float = 60.0,
@@ -181,12 +205,14 @@ def build_test_schedule(text: str, start: datetime, regimes: Dict[str, Sequence[
         work_d, rest_d = f'{work_min / ns / 1440.0:.10f}', f'{rest_min / 1440.0:.10f}'
         work_all = work_min
         for k in range(kmax):
-            t_end = start + timedelta(minutes=k * (work_all + rest_min) + work_all)
+            t_start = start + timedelta(minutes=k * (work_all + rest_min))
+            t_end = t_start + timedelta(minutes=work_all)
+            rest_end = t_end + timedelta(minutes=rest_min) if rest_min else None
             rows = []
             for w in wells:
                 if k < len(regimes[w]):
                     rows.append(f'{w}\tOPEN\tGRAT\t1*\t1*\t{regimes[w][k]:.1f}\t1*\t/')
-                    steps.append(RegimeStep(w, k, float(regimes[w][k]), t_end))
+                    steps.append(RegimeStep(w, k, float(regimes[w][k]), t_end, t_start, ns, rest_end))
             out += ['WCONHIST'] + rows + ['/']
             # В исходной истории встречается WELOPEN '*' SHUT. Явно открываем только
             # скважины текущего режима: WCONHIST OPEN не во всех версиях снимает прежний SHUT.

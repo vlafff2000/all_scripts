@@ -432,6 +432,7 @@ class AutoLoop:
                     wells[w]['snapshot_error'] = str(e)
                     self.state.setdefault('snapshot_errors', {})[w] = str(e)
         return {'k': k, 'label': label, 'mults': {w: dict(m) for w, m in (mults or {}).items() if w in wells}, 'wells': wells, 'rsm': rsm,
+                'restart': self.restart, 'regime_steps': rr.report_schedule(case['steps']),
                 'at': time.strftime('%Y-%m-%d %H:%M:%S')}
 
     def _initial_mults(self) -> Dict[str, dict]:
@@ -714,7 +715,7 @@ class AutoBatch:
         self.cancel = threading.Event()
         self.loop: Optional[AutoLoop] = None
         self.state = {'status': 'idle', 'message': '', 'stop_reason': '', 'started': 0.0,
-                      'target_config': self._target_config(), 'dates': [
+                      'target_config': self._target_config(), 'thresholds': {g.wname: self.st.thr(g.wname) for g in gdis}, 'dates': [
             {'date': d.strftime('%Y-%m-%d'), 'wells': [g.wname for g in gs], 'status': 'queued', 'runs': 0, 'results': {}} for d, gs in self.groups.items()]}
         self._load()
 

@@ -317,6 +317,7 @@ class GroupedBatch(al.AutoBatch):
                         item, report = items[date], reports[date]
                         model_rows = rr.model_regimes(series, case['study_steps'][date], case['model_start'])
                         iteration = {'k': k, 'label': f'Группа {restart}', 'wells': {}, 'mults': {}, 'rsm': rsm_path, 'restart': restart,
+                                     'regime_steps': rr.report_schedule(case['study_steps'][date]),
                                      'at': datetime.now().isoformat(timespec='seconds')}
                         for g in studies:
                             key = (date, g.wname)
