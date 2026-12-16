@@ -39,23 +39,22 @@ def _history(model):
     lines = text.splitlines()
     start, stop = cb._split_sections(lines)
 
-    def expand(part, folder, stack):
-        out = []
-        cursor = 0
-        for i, j, name in cb.include_records(part):
-            child = cb._abs(name, folder)
-            if child in stack:
-                raise cb.CaseError('Циклический INCLUDE в расписании: ' + child)
-            out.extend(part[cursor:i])
-            body, _ = cb._read(child)
-            child_lines = body.splitlines()
-            if len(stack) > 1 and scan_dates(child_lines):
-                raise cb.CaseError('Групповой режим не поддерживает DATES во вложенном INCLUDE: ' + child)
-            out.extend(expand(child_lines, os.path.dirname(child), {*stack, child}))
-            cursor = j + 1
-        return out + part[cursor:]
+    def check(path, child_lines, depth):
+        if scan_dates(child_lines):
+            raise cb.CaseError('Групповой режим не поддерживает смешанные DATES в расписании и вложенном INCLUDE: ' + path)
 
-    schedule = expand(lines[start + 1:stop], os.path.dirname(model), {model})
+    model_dir = os.path.dirname(os.path.abspath(model))
+    body = lines[start + 1:stop]
+    schedule = []
+    cursor = 0
+    for i, j, name in cb.include_records(body):
+        schedule.extend(body[cursor:i])
+        path = cb.require_include(name, model_dir, model_dir)
+        text, _ = cb.read_schedule_file(path, model_dir)
+        schedule.extend(cb.expand_includes(text.splitlines(), os.path.dirname(path), model_dir,
+                                           (os.path.normcase(os.path.realpath(path)),), check))
+        cursor = j + 1
+    schedule.extend(body[cursor:])
     blocks = scan_dates(schedule)
     events = defaultdict(list)
     events[None] = schedule[:blocks[0]['start']] if blocks else schedule

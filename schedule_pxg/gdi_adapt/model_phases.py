@@ -28,9 +28,9 @@ def deck_path(anchor: str) -> str:
 
 def model_pvt(path: str, warn=print) -> PVT:
     """Сухой газ METRIC: PVDG или PVZG, PVTW и DENSITY из PROPS и INCLUDE."""
-    from .case_build import _abs
     from .data_patch import _read
-    from tnav_results.perforations import _strip_comment, _values
+    from tnav_results.include_paths import _strip_comment, find_include, include_candidates
+    from tnav_results.perforations import _values
 
     tables = {}
     sources = {}
@@ -42,6 +42,8 @@ def model_pvt(path: str, warn=print) -> PVT:
     properties = {'PVDG', 'PVTW', 'DENSITY', 'PVTG', 'PVTGWO', 'PVZG', 'STCOND'}
     sections = {'RUNSPEC', 'GRID', 'EDIT', 'PROPS', 'REGIONS', 'SOLUTION', 'SUMMARY', 'SCHEDULE'}
     include_pattern = re.compile(r"""^(?:'([^']+)'|"([^"]+)"|([^'"]+?))\s*/\s*$""")
+
+    model_dir = str(Path(path).resolve().parent)
 
     def read(path, ancestors=()):
         nonlocal field, section, keyword, record_at, stopped
@@ -75,14 +77,13 @@ def model_pvt(path: str, warn=print) -> PVT:
                 if not match:
                     continue
                 name = next(v.strip() for v in match.groups() if v is not None)
-                child = _abs(name, str(file.parent))
                 if section not in ('GRID', 'EDIT', 'REGIONS') or keyword in properties:
-                    try:
+                    child = find_include(name, str(file.parent), model_dir)
+                    if child:
                         read(child, (*ancestors, file))
-                    except FileNotFoundError as e:
-                        # До PROPS могут быть ссылки на сетку, не нужные чтению PVT.
-                        if section == 'PROPS' or keyword in properties:
-                            raise ValueError(f'INCLUDE в {include_at}: не найден файл {child}') from e
+                    elif section == 'PROPS' or keyword in properties:
+                        candidates = ' · '.join(include_candidates(name, str(file.parent), model_dir))
+                        raise ValueError(f'INCLUDE в {include_at}: не найден файл «{name}». Проверены пути {candidates}.')
                 include_at = None
                 continue
             if re.fullmatch(r'[A-Z][A-Z_0-9-]*', key):

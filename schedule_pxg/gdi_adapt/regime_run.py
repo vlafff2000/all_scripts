@@ -174,7 +174,7 @@ def build_test_schedule(text: str, start: datetime, regimes: Dict[str, Sequence[
                         step_days: int = 1, extra_lines: Sequence[str] = (), prior_text: str = '', work_min: float = 60.0,
                         rest_min: float = 30.0, work_steps: int = 1,
                         day_lines: Sequence[str] = (), day_history: Optional[Sequence[str]] = None,
-                        preserve_mults: bool = False) -> Tuple[str, List[RegimeStep], dict]:
+                        preserve_mults: bool = False, history_before: Optional[Sequence[str]] = None) -> Tuple[str, List[RegimeStep], dict]:
     """Расписание тестового прогона. regimes: {скважина: [дебиты режимов, ст. м³/сут]}; mults: [(скважина, приращение WPIMULT, D|None)]
     на дату start; extra_lines - дополнительные ключевые слова на дату start (например COMPDAT для проверки смены интервала).
     Один режим — work_min минут работы и rest_min минут остановки; давление читается в конце работы.
@@ -184,7 +184,8 @@ def build_test_schedule(text: str, start: datetime, regimes: Dict[str, Sequence[
     base = cut_schedule(text, start, preserve_mults)
     original = events_on_date(text, start, preserve_mults) + list(day_lines)
     wells = list(regimes)
-    history = prior_text.splitlines() + base + list(day_history if day_history is not None else original) + list(extra_lines)
+    previous = prior_text.splitlines() + base if history_before is None else list(history_before)
+    history = previous + list(day_history if day_history is not None else original) + list(extra_lines)
     hist = last_hist_gas_rates(history, wells)
     statuses = last_well_status(history, wells)
     miss = [w for w in wells if w not in hist]

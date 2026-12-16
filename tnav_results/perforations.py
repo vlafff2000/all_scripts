@@ -21,6 +21,8 @@ import os
 import re
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
+from .include_paths import _strip_comment, find_include, include_record
+
 MONTHS = {"JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6, "JUL": 7, "JLY": 7, "AUG": 8, "SEP": 9,
           "OCT": 10, "NOV": 11, "DEC": 12}
 
@@ -85,23 +87,6 @@ _WORD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _TOKEN = re.compile(r"""'[^']*'|"[^"]*"|/|[^\s/'"]+""")
 
 
-def _strip_comment(line: str) -> str:
-    out, quote = [], ""
-    i = 0
-    while i < len(line):
-        ch = line[i]
-        if quote:
-            if ch == quote:
-                quote = ""
-        elif ch in "'\"":
-            quote = ch
-        elif ch == "-" and line[i:i + 2] == "--":
-            break
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
 class _Tok(NamedTuple):
     text: str
     line: int
@@ -111,10 +96,25 @@ class _Tok(NamedTuple):
 
 def _tokenize(text: str) -> List[_Tok]:
     out: List[_Tok] = []
-    for n, raw in enumerate(text.splitlines(), 1):
-        toks = _TOKEN.findall(_strip_comment(raw))
-        for idx, t in enumerate(toks):
-            out.append(_Tok(t, n, idx == 0, len(toks) == 1))
+    lines = text.splitlines()
+    n = 0
+    while n < len(lines):
+        line = _strip_comment(lines[n]).strip()
+        parts = line.split(maxsplit=1)
+        if parts and parts[0].upper() in ('INCLUDE', 'IMPORT'):
+            try:
+                last, name = include_record(lines, n, parts[1] if len(parts) == 2 else '')
+            except ValueError:
+                pass  # исходный разбор сохранит диагностику для некорректной записи
+            else:
+                out.extend((_Tok(parts[0], n + 1, True, False), _Tok(name, n + 1, False, False),
+                            _Tok('/', last + 1, False, False)))
+                n = last + 1
+                continue
+        toks = _TOKEN.findall(line)
+        for idx, token in enumerate(toks):
+            out.append(_Tok(token, n + 1, idx == 0, len(toks) == 1))
+        n += 1
     return out
 
 
@@ -263,8 +263,7 @@ def _parse_file(path: str, st: _State, seen: Tuple[str, ...], depth: int = 0) ->
                 st.date = st.date + dt.timedelta(days=days)
         elif key in ("INCLUDE", "IMPORT") and recs:
             name = _unquote(recs[0][0][0])
-            cand = [os.path.join(base, name), os.path.join(os.path.dirname(os.path.abspath(st.files[0])), name)]
-            real = next((c for c in cand if os.path.isfile(c)), None)
+            real = find_include(name, base, os.path.dirname(os.path.abspath(st.files[0])))
             if real is None:
                 st.notes.append("%s: INCLUDE-файл не найден: %s" % (fname, name))
             else:

@@ -14,19 +14,6 @@ _COMMANDS = {'DATES', 'TIME', 'TSTEP', 'WELSPECS', 'COMPDAT', 'COMPDATMD', 'COMP
 _TOKEN = re.compile(r"""'[^']*'|"[^"]*"|/|[^\s/]+""")
 
 
-def expanded(lines, folder, stack):
-    cursor = 0
-    for i, j, name in cb.include_records(lines):
-        yield from lines[cursor:i]
-        path = os.path.realpath(cb._abs(name, folder))
-        if path in stack:
-            raise cb.CaseError('Циклический INCLUDE в расписании: ' + path)
-        body, _ = cb._read(path)
-        yield from expanded(body.splitlines(), os.path.dirname(path), (*stack, path))
-        cursor = j + 1
-    yield from lines[cursor:]
-
-
 def _expand_defaults(tokens):
     for token in tokens:
         match = re.fullmatch(r'(\d+)\*(.*)', token)
@@ -69,7 +56,9 @@ def read_events(model):
     lines = text.splitlines()
     start, end = cb._split_sections(lines)
     origin = now = cb.model_start(text)
-    for key, row in records(expanded(lines[start + 1:end], os.path.dirname(model), (model,))):
+    model_dir = os.path.dirname(model)
+    schedule = cb.expand_includes(lines[start + 1:end], model_dir, model_dir, (os.path.normcase(model),))
+    for key, row in records(schedule):
         if key == 'DATES':
             date = _date(row)
             if date is None:
