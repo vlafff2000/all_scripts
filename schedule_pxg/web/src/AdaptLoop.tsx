@@ -174,7 +174,7 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
         </div>
         <div className="row">
           <label>Порог приёмки, %<input style={{ width: 70 }} value={o.threshold_pct ?? ''} onChange={e => upd('threshold_pct', e.target.value as unknown as number)} /></label>
-          <label title="Когда ошибка достигает этой цели, скважину исключают из следующих итераций. Более строгий порог приёмки скважины имеет приоритет.">Цель ранней остановки, %
+          <label title="Когда цель достигнута по всей группе, новые прогоны не нужны. Пока есть обязательные пробы, можно уточнять и достигнутые настройки. Более строгий порог приёмки скважины имеет приоритет.">Цель ранней остановки, %
             <input type="number" min={0} step="any" style={{ width: 70 }} value={o.early_stop_pct ?? 2}
               onChange={e => upd('early_stop_pct', e.target.value as unknown as number)} />
           </label>

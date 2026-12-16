@@ -13,9 +13,13 @@ const GREEN = { fill: 'E3F4E8', font: '1B6B3A', border: '' }, RED = { fill: 'FBE
 const median = (v: number[]) => { if (!v.length) return null; const s = [...v].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2 }
 
 /** Лучшая итерация скважины с мультами (наименьшая ошибка). */
-export const bestIter = (its: LoopIter[], w: string): LoopIter | undefined => {
-  const c = its.filter(i => i.k > 0 && i.mults[w] && i.wells[w]?.err !== null && i.wells[w]?.err !== undefined)
-  return c.length ? c.reduce((a, b) => ((b.wells[w].err as number) < (a.wells[w].err as number) ? b : a)) : undefined
+const bestIter = (its: LoopIter[], w: string, baselineMet = false): LoopIter | undefined => {
+  const candidates = its.filter(i => i.k > 0 && i.mults[w] && i.wells[w]?.err != null)
+  const best = candidates.reduce<LoopIter | undefined>((a, b) => !a || b.wells[w].err! < a.wells[w].err! ? b : a, undefined)
+  const base = its.find(i => i.k === 0)?.wells[w]
+  const baseError = base?.calibration_target === 'curve' ? base.err_curve : base?.err
+  if (baselineMet && baseError != null && (!best || baseError <= best.wells[w].err!)) return undefined
+  return best
 }
 
 /** Дашборд автоцикла: сводка по объекту, обзорная таблица со статусами, карточка скважины (итерации, депрессия, индикаторная кривая). */
@@ -24,7 +28,7 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
   const thr = (w: string) => st.thresholds[w] ?? 10
   const baselineMults = its.find(i => i.k === 0)?.wells[well]?.schedule_mults
   const rows = useMemo(() => st.wells.map(w => {
-    const b = bestIter(its, w)
+    const b = bestIter(its, w, st.baseline_met?.includes(w))
     const baseline = its.find(i => i.k === 0)?.wells[w]
     const reachedInBase = !b && st.baseline_met?.includes(w) && baseline
     return { w, reachedInBase, base: (baseline?.calibration_target === 'curve' ? baseline.err_curve : baseline?.err) ?? null,
@@ -120,7 +124,6 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
       mkSeries({ name: 'порог', slot: 5, dashed: true, x: pts.map(i => i.k), y: pts.map(() => thr(well)) })])
   }, [its, well, st])
 
-  const bestK = bestIter(its, well)?.k
   const reason = its[0]?.wells[well]?.target_reason
   return (
     <div className="adapt-dash">
@@ -139,8 +142,8 @@ export default function AdaptDashboard({ st, well, setWell, write, busy }: { st:
         <h3>Скважина {well}</h3>
         <div className="row">
           <label>Скважина<select value={well} onChange={e => setWell(e.target.value)}>{st.wells.map(w => <option key={w} value={w}>{w}</option>)}</select></label>
-          <button disabled={busy || bestK === undefined} onClick={() => bestK !== undefined && write(bestK)}>Записать include лучшей итерации ({bestK ?? '—'})</button>
-          {its.filter(i => i.k > 0 && i.mults[well] && i.k !== bestK).map(i => <button key={i.k} disabled={busy} onClick={() => write(i.k)}>Откатить на итерацию {i.k}</button>)}
+          <button disabled={busy || !rows.some(r => r.err !== null)} onClick={() => write(-1)}>Записать лучшие настройки в include</button>
+          {its.filter(i => i.k > 0 && i.mults[well]).map(i => <button key={i.k} disabled={busy} onClick={() => write(i.k)}>Откатить на итерацию {i.k}</button>)}
         </div>
         <p className="muted small">Откат записывает wpimult_wdfac_loop.inc выбранной итерации в рабочую папку и обновляет журнал мультов; историю итераций не стирает. Include вставляете в модель вы.</p>
         {reason && <p className="muted small">{its[0]?.wells[well]?.calibration_target === 'curve'

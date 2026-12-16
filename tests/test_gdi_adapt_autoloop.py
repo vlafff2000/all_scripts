@@ -163,6 +163,29 @@ class TestLoop(unittest.TestCase):
         self.assertLess(state['iterations'][2]['mults']['W1']['d'], state['iterations'][1]['mults']['W1']['d'])
         self.assertEqual(state['iterations'][2]['wells']['W1']['err'], 4.0)
 
+    def test_refines_well_with_good_baseline_in_shared_runs(self):
+        for errors, winning_iteration in (([1.9, 3.0, 0.8], 2), ([1.9, 3.0, 2.5], None)):
+            with self.subTest(errors=errors):
+                lp = self.loop(max_iter=6, threshold_pct=5)
+                lp._initial_mults = lambda: {w: {'inc': 1.2, 'd': 2e-5} for w in lp.gdis}
+
+                def iteration(k, mults, label):
+                    wells = {}
+                    for well, error in [('W1', errors[k]), ('W2', [30, 7, 1][k])]:
+                        if well not in lp.finished_wells:
+                            wells[well] = dict(err=error, e=0.1, phase_notes=[],
+                                               a_model=0.4, a_gdi=0.5, b_model=0.002, b_gdi=0.0005)
+                    return {'k': k, 'label': label, 'mults': mults or {}, 'wells': wells}
+
+                lp._iteration = iteration
+                state = lp.run()
+                self.assertEqual(len(state['iterations']), 3)
+                self.assertTrue(all('W1' in it['wells'] for it in state['iterations']))
+                winner = lp.best('W1')
+                self.assertEqual(winner['k'] if winner else None, winning_iteration)
+                self.assertEqual(lp.best_results()['W1']['k'], winning_iteration or 0)
+                self.assertEqual(lp.best_results()['W2']['k'], 2)
+
     def test_baseline_within_target_needs_no_new_multipliers(self):
         lp = self.loop(threshold_pct=5, early_stop_pct=2)
         lp._iteration = lambda k, mults, label: {'k': k, 'label': label, 'mults': {},
@@ -246,16 +269,17 @@ class TestLoop(unittest.TestCase):
             return orig(g, snap, pvt_, cfg)
         al.adapt_well = fake
         try:
-            st = self.loop(threshold_pct=2.0, max_iter=8).run()
+            lp = self.loop(threshold_pct=2.0, max_iter=8)
+            st = lp.run()
         finally:
             al.adapt_well = orig
         first = st['iterations'][1]['mults']['W2']
         self.assertEqual(first['inc'], 1.0)
         self.assertIn('старт с мульта 1,0', first['source'])
-        last = next(i for i in reversed(st['iterations']) if 'W2' in i['wells'])
+        winner = lp.best('W2')
         self.assertGreater(len(st['iterations']), 2)                                             # были уточняющие прогоны на модели
-        self.assertLessEqual(last['wells']['W2']['err'], 2.0)
-        self.assertAlmostEqual(last['mults']['W2']['inc'], TRUE_M['W2'], delta=0.05 * TRUE_M['W2'])
+        self.assertLessEqual(winner['wells']['W2']['err'], 2.0)
+        self.assertAlmostEqual(winner['mults']['W2']['inc'], TRUE_M['W2'], delta=0.05 * TRUE_M['W2'])
 
     def test_well_idle_in_model_on_gdi_date_is_still_tuned_and_explained(self):
         # ГДИ в сезон закачки/нейтральный период: в модели скважина не работает, снимка нет - не бросаем исследование

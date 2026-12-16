@@ -477,6 +477,7 @@ class AutoLoop:
         its: List[dict] = self.state['iterations']
         hist: Dict[str, List[tuple]] = {}
         done = self.finished_wells
+        reached = set()
         samples = {}
         best: Dict[str, dict] = {}                                   # лучшая пара по скважине: err, m, wr, pt (точка в hist)
         damp: Dict[str, float] = {}                                  # доверительный шаг: после неудачи вдвое меньше
@@ -491,16 +492,21 @@ class AutoLoop:
                 error = row.get('err_curve') if row.get('calibration_target') == 'curve' else row['err']
                 reason = self.st.target_reached(w, error)
                 if reason:
-                    done.add(w)
+                    reached.add(w)
+                    if error <= 1e-8:
+                        done.add(w)
                     self.state.setdefault('stopped', {})[w] = reason
                     self.state.setdefault('baseline_met', []).append(w)
-            if len(done) == len(self.gdis):
+            if len(reached) == len(self.gdis):
                 self._push(status='done', stop_reason='цель достигнута в исходной модели', message='готово')
                 return self.state
             self._push()
             mults = self._initial_mults()
             for w, m in mults.items():
                 hist.setdefault(w, [])
+            if mults and set(mults) <= reached:
+                self._push(status='done', stop_reason='остались только скважины, достигшие цели', message='готово')
+                return self.state
             if not mults:
                 self.state['no_mults'] = True
                 self._push(status='failed', stop_reason='нет скважин, для которых удалось подобрать мульты', message=str(self.state.get('skipped', '')))
@@ -530,9 +536,12 @@ class AutoLoop:
                                 damp[w] *= 0.5                                   # заведомо плохая проба: следующий шаг втрое осторожнее
                     reason = self.st.target_reached(w, wr['err'])
                     if reason:
-                        self.state.setdefault('stopped', {})[w] = reason
-                        done.add(w)
-                        continue
+                        if w not in reached or best[w]['k'] == k:
+                            self.state.setdefault('stopped', {})[w] = reason
+                        reached.add(w)
+                        if wr['err'] <= 1e-8:
+                            done.add(w)
+                            continue
                     if k >= 2 and w not in done and self._pinned(w, wr, hist.get(w, [])):
                         done.add(w)
                     elif wr['err'] is not None and k < self.st.max_iter:
@@ -542,16 +551,21 @@ class AutoLoop:
                             self.state.setdefault('stopped', {})[w] = reason
                             done.add(w)
                 self._push()
-                if all(w in done for w in mults):
+                if set(mults) <= done | reached:
                     self._push(status='done', stop_reason='подбор завершён, причины указаны по скважинам', message='готово')
                     break
                 if k == self.st.max_iter:
                     self._push(status='done', stop_reason='лимит итераций', message='достигнут лимит итераций')
                     break
-                nxt, fresh = {}, False
+                nxt, needs_run = {}, False
                 for w, m in mults.items():
                     if w in done or not hist.get(w) or w not in best:
-                        nxt[w] = dict(best[w]['m']) if w in best else m
+                        done.add(w)
+                        winner = self.best(w)
+                        if winner:
+                            nxt[w] = winner['mults'][w]
+                        elif w not in self.state.get('baseline_met', ()):
+                            nxt[w] = m
                         continue
                     mb, wr, g = best[w]['m'], best[w]['wr'], damp.get(w, 1.0)
                     if best[w].get('k') == 1:                                                # старт по формуле: пробуем осторожно
@@ -571,11 +585,14 @@ class AutoLoop:
                     if pair_key(candidate) in tried:
                         candidate = explore_pair(mb, tried, self.cfg.bounds_for(w)) or candidate
                     if pair_key(candidate) not in tried:
-                        fresh = True
+                        needs_run |= w not in reached
                         nxt[w] = dict(candidate, source=f'уточнено по прогону (итерация {k}, шаг ×{g:g})')
                     else:
-                        nxt[w] = mb
-                if not fresh:
+                        done.add(w)
+                        winner = self.best(w)
+                        if winner:
+                            nxt[w] = winner['mults'][w]
+                if not needs_run:
                     self._push(status='done', stop_reason='нечего пробовать', message='остановлено: мульты упёрлись в границы, новых значений нет')
                     break
                 mults = nxt
@@ -597,7 +614,25 @@ class AutoLoop:
     def best(self, w: str) -> Optional[dict]:
         """Итерация с наименьшей ошибкой скважины (с мультами)."""
         cand = [it for it in self.state['iterations'] if it['k'] > 0 and w in it['mults'] and it['wells'][w]['err'] is not None]
-        return min(cand, key=lambda it: it['wells'][w]['err']) if cand else None
+        winner = min(cand, key=lambda it: it['wells'][w]['err']) if cand else None
+        if winner and w in self.state.get('baseline_met', ()):
+            row = self.state['iterations'][0]['wells'][w]
+            baseline = row.get('err_curve') if row.get('calibration_target') == 'curve' else row['err']
+            if baseline <= winner['wells'][w]['err']:
+                return None
+        return winner
+
+    def best_results(self) -> dict:
+        results = {}
+        for well in self.gdis:
+            winner = self.best(well)
+            if winner:
+                results[well] = dict(winner['mults'][well], k=winner['k'], err=winner['wells'][well]['err'])
+            elif well in self.state.get('baseline_met', ()):
+                row = self.state['iterations'][0]['wells'][well]
+                err = row.get('err_curve') if row.get('calibration_target') == 'curve' else row['err']
+                results[well] = dict(err=err, inc=1.0, d=None, k=0, source='исходная модель')
+        return results
 
     def _write_journal(self) -> None:
         if self.journal is None:
@@ -877,16 +912,7 @@ class AutoBatch:
                         st['stop_reason'] = 'ни у одной скважины даты нет дебита истории до даты ГДИ'
                     self.loop._push()
                 item['runs'] = len([i for i in st['iterations']])
-                for g in run_group:
-                    b = self.loop.best(g.wname)
-                    if b:
-                        m = b['mults'][g.wname]
-                        item['results'][g.wname] = {'err': b['wells'][g.wname]['err'], 'inc': m['inc'], 'd': m.get('d'), 'k': b['k'], 'source': m.get('source', '')}
-                    elif st['iterations']:
-                        row = st['iterations'][0]['wells'].get(g.wname, {})
-                        err = row.get('err_curve') if row.get('calibration_target') == 'curve' else row.get('err')
-                        if self.st.target_reached(g.wname, err):
-                            item['results'][g.wname] = dict(err=err, inc=1.0, d=None, k=0, source='исходная модель')
+                item['results'].update(self.loop.best_results())
                 if st['status'] == 'cancelled':
                     item['status'] = 'queued'
                     raise Cancelled()
