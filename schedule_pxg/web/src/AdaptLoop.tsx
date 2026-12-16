@@ -223,10 +223,14 @@ export default function AdaptLoop({ req, wells, kit }: { req: () => AdaptRequest
             Подбирать скин-фактор
           </label>
           {o.tune_skin && <>
-            <label>Поправка скина от<input type="number" max={0} step="any" value={o.skin_min ?? -5}
-              onChange={e => upd('skin_min', Number(e.target.value))} /></label>
-            <label>Поправка скина до<input type="number" min={0} step="any" value={o.skin_max ?? 5}
-              onChange={e => upd('skin_max', Number(e.target.value))} /></label>
+            <label title="Граница для итогового скина каждого рабочего соединения. Для скважин после стимуляции можно задать отрицательное значение.">
+              Итоговый скин от<input type="number" step="any" value={Number.isNaN(o.skin_abs_min) ? '' : o.skin_abs_min ?? 0}
+                onChange={e => upd('skin_abs_min', e.currentTarget.valueAsNumber)} />
+            </label>
+            <label title="Граница для итогового скина каждого рабочего соединения. Значения выше 150 можно задать вручную.">
+              Итоговый скин до<input type="number" step="any" value={Number.isNaN(o.skin_abs_max) ? '' : o.skin_abs_max ?? 150}
+                onChange={e => upd('skin_abs_max', e.currentTarget.valueAsNumber)} />
+            </label>
           </>}
           <label>Мера для режимных точек<select value={o.metric} onChange={e => upd('metric', e.target.value as 'regimes' | 'dp2')}>
             {Object.entries(METRIC).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>

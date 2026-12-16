@@ -187,7 +187,8 @@ class GroupedBatch(al.AutoBatch):
                 skin = float(row.get('skin_delta', pending['skin_delta']))
                 if not lo_skin <= skin <= hi_skin:
                     raise ValueError(f'{key[1]}: поправка скина за допустимыми границами.')
-                result.update(skin_delta=skin, skin_bounds=pending['skin_bounds'], skin_cells=pending['skin_cells'])
+                result.update(skin_delta=skin, skin_bounds=pending['skin_bounds'], skin_cells=pending['skin_cells'],
+                              skin_step=pending.get('skin_step', 5.0))
             values[key] = result
         if values.keys() != waiting.keys():
             raise ValueError('Заполните значения для всех ожидающих исследований.')
@@ -263,7 +264,7 @@ class GroupedBatch(al.AutoBatch):
             mult_events = list(sm.read_events(self.model_data))
             studies = [(g.date, g.wname) for g in self.studies]
             originals = sm.baseline(mult_events, studies)
-            original_pi = sm.skin_connections(mult_events, studies) if self.st.tune_skin else {}
+            original_connections = sm.skin_connections(mult_events, studies) if self.st.tune_skin else {}
             history_lines = list(history.get(None, []))
             rates = {}
             names = {g.wname for g in self.studies}
@@ -437,7 +438,7 @@ class GroupedBatch(al.AutoBatch):
                                         raise snapshot_error
                                     target = targets.get(key, al.curve_target.Target())
                                     pair = al.fit_start(target.for_fit(g, self.cfg.ab_q_units), snapshot, self.pvt,
-                                                        self.cfg, self.st, original_pi.get(key), skin_snapshot)
+                                                        self.cfg, self.st, original_connections.get(key), skin_snapshot)
                                     (lo, hi), _ = self.cfg.bounds_for(g.wname)
                                     if not math.isfinite(pair['inc']) or not math.isfinite(pair['d']):
                                         raise ValueError('Формула вернула некорректные параметры.')

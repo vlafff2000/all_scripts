@@ -639,3 +639,32 @@ def test_skin_fit_can_match_curve_when_wpimult_is_constrained():
     assert 2.3 < fit.skin_delta < 2.7
     assert fit.mape < 0.1
     assert np.all(flow.denum + fit.skin_bounds[0] * snap.skin_scale > 0)
+
+
+def test_skin_fit_can_reach_high_absolute_skin_on_different_connections():
+    from schedule_pxg.gdi_adapt.autoloop import LoopSettings, fit_start
+
+    pvt = PVT.from_csv(PVT_FILE)
+    snap = synthetic_snapshot(n=3)
+    snap.connections = ['1 1 1', '1 1 2', '1 1 3']
+    original_skin = np.array([3.0, 10.0, 18.0])
+    original_pi = np.array([1.0, 1.1, 1.2])
+    snap.skin_scale = 1.0 / original_pi
+    flow = ph.Inflow(snap, pvt, 'p-p')
+    dp = np.array([0.6, 1.2, 2.0, 3.0, 4.0])
+    q = flow.rate(dp, 1.0, 2e-5, 65.0)
+    gdi = GDI('T', datetime(2025, 1, 1), np.full(len(dp), snap.wbp), snap.wbp - dp, q, np.nan, np.nan)
+    cfg = make_cfg(strategy='dp', pi_mult_bounds=(0.99, 1.01))
+    connections = dict(zip(snap.connections, zip(original_pi, original_skin)))
+
+    trial = fit_start(gdi, snap, pvt, cfg, LoopSettings(tune_skin=True), connections, snap)
+    assert trial['skin_bounds'][1] == 132.0
+    assert 63.0 < trial['skin_delta'] < 67.0
+
+    capped = fit_start(gdi, snap, pvt, cfg, LoopSettings(tune_skin=True, skin_abs_max=60.0), connections, snap)
+    assert capped['skin_bounds'][1] == 42.0
+    assert capped['skin_delta'] == 42.0
+
+    impossible = fit_start(gdi, snap, pvt, cfg, LoopSettings(tune_skin=True, skin_abs_min=40, skin_abs_max=45), connections, snap)
+    assert 'skin_delta' not in impossible
+    assert any('нет общей поправки скина' in note for note in impossible['notes'])

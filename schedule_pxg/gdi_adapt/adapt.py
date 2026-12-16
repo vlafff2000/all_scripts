@@ -97,6 +97,7 @@ class AdaptResult:
 
     skin_delta: float = 0.0
     skin_bounds: tuple | None = None
+    skin_step: float = 5.0
 
     @property
     def ok(self) -> bool:
@@ -174,29 +175,40 @@ def adapt_well(gdi: GDI, snap, pvt, cfg, skin_bounds=None) -> AdaptResult:
     dscale = hi_d
     denom = q_std if cfg.objective == 'relative' else np.full_like(q_std, q_std.mean())
 
+    skin_scale = getattr(snap, 'skin_scale', 1.0)
+    skin_step = 5.0
     if skin_bounds is not None:
+        resistance = denum / skin_scale
         # Сохраняем положительную проводимость даже на нижней границе.
-        lo_s = max(skin_bounds[0], float(np.max(-0.95 * denum / snap.skin_scale)))
+        lo_s = max(skin_bounds[0], float(np.max(-0.95 * resistance)))
         hi_s = skin_bounds[1]
-        if len(np.unique(q_std)) < 3 or hi_s <= lo_s:
+        if len(np.unique(q_std)) < 3:
             skin_bounds = None
-            notes.append('Подбор скина требует трёх различных рабочих дебитов и допустимого диапазона.')
+            notes.append('Подбор скина требует трёх различных рабочих дебитов.')
+        elif lo_s > hi_s:
+            skin_bounds = None
+            notes.append('Для рабочих соединений нет общей поправки скина, которая даёт положительную '
+                         'проводимость и укладывает итоговый скин каждого соединения в заданные границы.')
         else:
             skin_bounds = (lo_s, hi_s)
+            skin_step = max(1.0, float(np.median(resistance)))
 
     def rates(mult, d_well, skin_delta=0.0):
-        trial_denum = denum + skin_delta * getattr(snap, 'skin_scale', 1.0)
+        trial_denum = denum + skin_delta * skin_scale
         dfac = ph.spread_dfac(num, trial_denum, d_well)[None, :]
         return ph.perf_rates(num, trial_denum, lam, bg, corr, dp, mult, dfac).sum(axis=1)
 
     def objective(x):
-        skin_delta = x[2] if skin_bounds else 0.0
+        skin_delta = x[2] * skin_step if skin_bounds else 0.0
         q = rates(np.exp(x[0]), x[1] * dscale, skin_delta)
         r = (q - q_std) / denom
         # Скин и WPIMULT частично компенсируют друг друга. Для близких кривых
         # выбираем меньшие поправки к исходным параметрам.
-        prior = 1e-4 * (x[0] ** 2 + (skin_delta / 5.0) ** 2) if skin_bounds else 0.0
-        return float(np.mean(r * r) + prior) if skin_bounds else float(np.sum(r * r))
+        if skin_bounds:
+            log_resistance = np.log1p(skin_delta / resistance)
+            prior = 1e-4 * (x[0] ** 2 + np.mean(log_resistance ** 2))
+            return float(np.mean(r * r) + prior)
+        return float(np.sum(r * r))
 
     ratio = q_std / np.maximum(q_before, 1e-9)
     m0 = float(np.clip(np.median(ratio), lo_m, hi_m))
@@ -207,15 +219,17 @@ def adapt_well(gdi: GDI, snap, pvt, cfg, skin_bounds=None) -> AdaptResult:
               (np.log(np.sqrt(lo_m * hi_m)), 0.25)][:cfg.n_starts]
     bounds = [(np.log(lo_m), np.log(hi_m)), (lo_d / dscale, 1.0)]
     if skin_bounds:
-        bounds.append(skin_bounds)
-        starts = [(*x, float(np.clip(0, *skin_bounds))) for x in starts]
+        bounds.append(tuple(bound / skin_step for bound in skin_bounds))
+        starts = [(*x, float(np.clip(0, *bounds[-1]))) for x in starts]
+        if len(starts) > 2:
+            starts[-1] = (*starts[-1][:2], sum(bounds[-1]) / 2.0)
     best = None
     for x0 in starts:
         res = minimize(objective, x0, method='L-BFGS-B', bounds=bounds)
         if best is None or res.fun < best.fun:
             best = res
     mult, d_well = float(np.exp(best.x[0])), float(best.x[1] * dscale)
-    skin_delta = float(best.x[2]) if skin_bounds else 0.0
+    skin_delta = float(best.x[2] * skin_step) if skin_bounds else 0.0
     q_after = rates(mult, d_well, skin_delta)
 
     # ---- диагностика ----
@@ -300,7 +314,7 @@ def adapt_well(gdi: GDI, snap, pvt, cfg, skin_bounds=None) -> AdaptResult:
         q_op=q_op, dp_op=dp_op, dp2_op=dp2_op, dp2_op_gdi=dp2_op_gdi, q_ratio=q_ratio,
         dep_gdi=dep_gdi, dep_before=dep_b, dep_after=dep_a, dep_hist_gdi=dep_h_gdi, dep_hist_before=dep_h_b, dep_hist_after=dep_h_a,
         dep_errs_before=errs_b, dep_errs_after=errs_a, p_res_gap=gap, dep_metric=dep_metric, dep_threshold_pct=dep_thr,
-        dep_status=dep_status, dep_reason=dep_reason, skin_delta=skin_delta, skin_bounds=skin_bounds)
+        dep_status=dep_status, dep_reason=dep_reason, skin_delta=skin_delta, skin_bounds=skin_bounds, skin_step=skin_step)
 
 
 def jackknife(gdi: GDI, snap, pvt, cfg, res: AdaptResult):

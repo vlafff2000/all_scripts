@@ -456,7 +456,7 @@ export interface LoopOpts {
   batch: boolean; snapshots: string; accept_formula: boolean; gpu: boolean
   run_mode: "dates" | "intervals" | "full"; manual_group: boolean; work_min: number; rest_min: number
   target: 'points' | 'auto_curve'; curve_dev_pct: number
-  tune_skin: boolean; skin_min: number; skin_max: number
+  tune_skin: boolean; skin_abs_min: number; skin_abs_max: number
 }
 export interface LoopWell {
   schedule_mults?: { pi_min: number | null; pi_max: number | null; dfac: number; skin_min?: number | null; skin_max?: number | null; reset: string | null; unsupported: string | null }

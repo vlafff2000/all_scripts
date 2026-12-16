@@ -224,8 +224,8 @@ def baseline(events, studies):
 
 
 def skin_connections(events, studies):
-    """Множитель продуктивности в исходном SCHEDULE по адресам соединений."""
-    return {(day, well): ({' '.join(map(str, cell)): value for cell, value in state.pi.items()}
+    """Исходные WPIMULT и скин по адресам соединений."""
+    return {(day, well): ({' '.join(map(str, cell)): (value, state.skin[cell]) for cell, value in state.pi.items()}
                           if not state.unsupported else {})
             for day, well, state in _baseline(events, studies)}
 
