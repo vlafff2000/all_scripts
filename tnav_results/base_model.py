@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional, Sequence
 
+from .include_paths import find_include
 from . import perforations as P
 
 
@@ -108,8 +109,7 @@ def inventory(path: str) -> dict:
                 d["files"].append(entry["name"])
             if key in ("INCLUDE", "IMPORT") and n + 1 < len(toks):
                 name = P._unquote(toks[n + 1].text)
-                cand = [os.path.join(base, name), os.path.join(os.path.dirname(files[0]["path"]), name)]
-                real = next((c for c in cand if os.path.isfile(c)), None)
+                real = find_include(name, base, os.path.dirname(files[0]["path"]))
                 if real:
                     walk(real, entry["name"], t.line, seen + (ap,), depth + 1)
                 else:

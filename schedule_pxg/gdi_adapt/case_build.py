@@ -15,6 +15,8 @@ import shutil
 from datetime import datetime
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
+from tnav_results.include_paths import _strip_comment, find_include, include_candidates, include_record
+
 from . import regime_run as rr
 from .data_patch import _clean, _date, _read, scan_dates
 from .outputs import MONTHS
@@ -48,71 +50,78 @@ def _include_name(line: str) -> str:
     return re.split(r'\s+/|/\s*$', line.strip(), maxsplit=1)[0].strip()
 
 
+_INCLUDE = re.compile(r'^INCLUDE(?=\s|$)\s*(.*)$', re.I)
+
+
 def include_records(lines: Sequence[str]) -> List[Tuple[int, int, str]]:
-    """INCLUDE-записи: (строка слова INCLUDE, строка с именем файла, имя). Имя в кавычках или без, до ' /'."""
+    """Начальная и последняя строки INCLUDE и путь."""
     out = []
     i = 0
     while i < len(lines):
-        if _clean(lines[i]).upper() == 'INCLUDE':
-            j = i + 1
-            while j < len(lines) and not _clean(lines[j]):
-                j += 1
-            if j < len(lines):
-                out.append((i, j, _include_name(_clean(lines[j]))))
-                i = j
-        i += 1
-    return out
-
-
-def _find_ci(base: str, parts: List[str]) -> Optional[str]:
-    """Путь base/parts, где каждая часть ищется без учёта регистра (РЕД ОС: файловая система чувствительна к регистру, а include в .data
-    писали на Windows: «Schedule\\SCH.inc» при файле schedule/sch.inc)."""
-    cur = base
-    for part in parts:
-        if part in ('', '.'):
-            continue
-        if part == '..':
-            cur = os.path.dirname(cur)
-            continue
-        direct = os.path.join(cur, part)
-        if os.path.exists(direct):
-            cur = direct
+        line = lines[i].lstrip()
+        match = _INCLUDE.fullmatch(_strip_comment(line).strip()) if line[:7].upper() == 'INCLUDE' else None
+        if not match:
+            i += 1
             continue
         try:
-            hit = [n for n in os.listdir(cur) if n.casefold() == part.casefold()]
-        except OSError:
-            return None
-        if len(hit) != 1:
-            return None
-        cur = os.path.join(cur, hit[0])
-    return cur
-
-
-def _abs(name: str, src_dir: str) -> str:
-    """Полный путь include из .data. Обратные косые (Windows) приводятся к прямым; если точного файла нет, имена сверяются с диском без учёта регистра."""
-    norm = name.strip().strip("'\"").replace('\\', '/')
-    if os.path.isabs(norm) or re.match(r'^[A-Za-z]:/', norm):
-        return norm if re.match(r'^[A-Za-z]:/', norm) else os.path.abspath(norm).replace('\\', '/')
-    p = os.path.abspath(os.path.join(src_dir, norm))
-    if not os.path.exists(p):
-        hit = _find_ci(os.path.abspath(src_dir), norm.split('/'))
-        if hit:
-            p = os.path.abspath(hit)
-    return p.replace('\\', '/')
-
-
-def abs_includes(lines: Sequence[str], orig_dir: str) -> List[str]:
-    """Копия строк include-файла, где вложенные INCLUDE заменены абсолютными путями от папки ИСХОДНОГО файла. Рабочая копия лежит в другой
-    папке, а tNavigator ищет относительные пути от папки файла, в котором они записаны: без этого вложенные файлы искались бы в рабочей папке
-    (завершение с кодом 1). Сами вложенные файлы не копируются: читаются из оригинала."""
-    out = list(lines)
-    for _i, j, nm in include_records(out):
-        out[j] = _rewrite_include(out[j], _abs(nm, orig_dir))
+            last, name = include_record(lines, i, match.group(1))
+        except ValueError as exc:
+            raise CaseError(f'Некорректный INCLUDE: {exc}') from exc
+        out.append((i, last, name))
+        i = last + 1
     return out
 
 
-def _rewrite_include(line: str, new_name: str) -> str:
-    return f"'{new_name}' /"
+def _abs(name: str, src_dir: str, model_dir: Optional[str] = None) -> str:
+    """Разрешает INCLUDE от текущего файла с запасным поиском от исходного .DATA."""
+    return find_include(name, src_dir, model_dir) or include_candidates(name, src_dir, model_dir)[0]
+
+
+def require_include(name: str, folder: str, model_dir: str) -> str:
+    path = find_include(name, folder, model_dir)
+    if path:
+        return path
+    candidates = ' · '.join(include_candidates(name, folder, model_dir))
+    raise CaseError(f'Не найден INCLUDE «{name}». Проверены пути {candidates}.')
+
+
+def _rewrite_include(lines: List[str], first: int, last: int, new_name: str) -> None:
+    quote = '"' if "'" in new_name else "'"
+    record = f'{quote}{new_name}{quote} /'
+    if first == last:
+        lines[first] = 'INCLUDE ' + record
+        return
+    lines[first] = 'INCLUDE'
+    for i in range(first + 1, last):
+        if _strip_comment(lines[i]).strip():
+            lines[i] = ''
+    lines[last] = record
+
+
+def abs_includes(lines: Sequence[str], orig_dir: str, model_dir: Optional[str] = None) -> List[str]:
+    """В рабочей копии INCLUDE указывают на файлы исходной модели."""
+    out = list(lines)
+    for i, j, name in include_records(out):
+        _rewrite_include(out, i, j, _abs(name, orig_dir, model_dir))
+    return out
+
+
+def expand_includes(lines: Sequence[str], folder: str, model_dir: str, seen=(), check=None):
+    """Чтение вложенных файлов по порядку исполнения, с сохранением корня .DATA."""
+    cursor = 0
+    for i, j, name in include_records(lines):
+        yield from lines[cursor:i]
+        path = require_include(name, folder, model_dir)
+        canonical = os.path.normcase(os.path.realpath(path))
+        if canonical in seen:
+            raise CaseError('Циклический INCLUDE: ' + path)
+        text, _ = _read(path)
+        child = text.splitlines()
+        if check:
+            check(path, child, len(seen))
+        yield from expand_includes(child, os.path.dirname(path), model_dir, (*seen, canonical), check)
+        cursor = j + 1
+    yield from lines[cursor:]
 
 
 def _split_sections(lines: List[str]) -> Tuple[int, int]:
@@ -172,22 +181,21 @@ def add_report_dates(files: Sequence[List[str]], extra: Sequence[datetime]) -> T
     return files, n
 
 
-def _expand_day_includes(lines: Sequence[str], folder: str, seen=()) -> List[str]:
-    """Раскрывает INCLUDE для поиска режима скважины, не меняя выдаваемое расписание."""
-    expanded, cursor = [], 0
-    for i, j, name in include_records(lines):
-        expanded.extend(lines[cursor:i])
-        path = _abs(name, folder)
-        canonical = os.path.realpath(path)
-        if canonical in seen:
-            raise CaseError('Циклический INCLUDE на дату ГДИ: ' + path)
-        text, _ = _read(path)
-        child = text.splitlines()
-        if scan_dates(child) or any(_clean(line).upper() in ('TSTEP', 'TIME', 'END') for line in child):
-            raise CaseError('Вложенный INCLUDE на дату ГДИ содержит изменение времени модели: ' + path)
-        expanded.extend(_expand_day_includes(child, os.path.dirname(path), (*seen, canonical)))
-        cursor = j + 1
-    return expanded + list(lines[cursor:])
+def read_schedule_file(path: str, model_dir: str) -> Tuple[str, str]:
+    text, encoding = _read(path)
+    lines = text.splitlines()
+    if not scan_dates(lines) and include_records(lines):
+        expanded = list(expand_includes(lines, os.path.dirname(path), model_dir,
+                                        (os.path.normcase(os.path.realpath(path)),)))
+        if scan_dates(expanded):
+            # Файл-обёртка календаря: разрезать нужно по датам его содержимого.
+            return '\n'.join(expanded), 'utf-8'
+    return text, encoding
+
+
+def _check_day_include(path, lines, depth):
+    if scan_dates(lines) or any(_clean(line).upper() in ('TSTEP', 'TIME', 'END') for line in lines):
+        raise CaseError('Вложенный INCLUDE на дату ГДИ содержит изменение времени модели: ' + path)
 
 
 def build_case(src_data: str, workdir: str, start: datetime, regimes: Dict[str, Sequence[float]], mults: Optional[list] = None,
@@ -204,13 +212,12 @@ def build_case(src_data: str, workdir: str, start: datetime, regimes: Dict[str, 
     lines = [ln.rstrip('\r') for ln in text.split('\n')]
     m_start = model_start(text)
     sched, end = _split_sections(lines)
-    head, body, tail = lines[:sched + 1], lines[sched + 1:end], lines[end:]
+    head, body = lines[:sched + 1], lines[sched + 1:end]
     notes: List[str] = []
 
     # --- до SCHEDULE: пути include абсолютные, SUMMARY - свой ---
     wells = list(wells) if wells else list(regimes)
-    for i, j, nm in include_records(head):
-        head[j] = _rewrite_include(head[j], _abs(nm, src_dir))
+    head = abs_includes(head, src_dir)
     head_text = rr.set_summary(nl.join(head), rr.summary_block(wells))
 
     # --- SCHEDULE: include по порядку до файла с датой ГДИ ---
@@ -224,19 +231,22 @@ def build_case(src_data: str, workdir: str, start: datetime, regimes: Dict[str, 
     kept: List[Tuple[int, int, str]] = []
     kept_files: List[Tuple[List[str], str]] = []
     cut = None
+    cursor = 0
     for i, j, nm in recs:
-        path = _abs(nm, src_dir)
-        if not os.path.isfile(path):
-            raise CaseError(f'нет файла расписания «{path}» (в .data записано «{nm}», папка модели «{src_dir}»): проверьте, что файл лежит рядом с моделью по этому пути, '
-                            'а .data и include скопированы вместе; на РЕД ОС регистр букв в именах важен')
-        t, e = _read(path)
+        prior.extend(body[cursor:i])
+        cursor = j + 1
+        try:
+            path = require_include(nm, src_dir, src_dir)
+        except CaseError as exc:
+            raise CaseError(f'Нет файла расписания: в .data записано «{nm}». {exc}') from exc
+        t, e = read_schedule_file(path, src_dir)
         lns = [ln.rstrip('\r') for ln in t.split('\n')]
         if any(d >= start for b in scan_dates(lns) for _, d in b['items']):
             cut = (i, j, nm, t, e)
             break
         kept.append((i, j, nm))
         kept_files.append((lns, e))
-        prior += lns
+        prior.extend(expand_includes(lns, os.path.dirname(path), src_dir, (os.path.normcase(os.path.realpath(path)),)))
     if cut is None:
         raise CaseError(f'в расписании нет дат не раньше {start:%d.%m.%Y}: на дату ГДИ модель не считана')
     i, j, nm, t, e = cut
@@ -254,13 +264,12 @@ def build_case(src_data: str, workdir: str, start: datetime, regimes: Dict[str, 
                 if patched[k] != lns:
                     name_k = f'sch_k{k}.inc'
                     with open(os.path.join(workdir, name_k), 'w', encoding=enc_k if enc_k != 'utf-8-sig' else 'utf-8', newline='') as f:
-                        f.write(nl.join(abs_includes(patched[k], os.path.dirname(_abs(kept[k][2], src_dir)))))
+                        f.write(nl.join(abs_includes(patched[k], os.path.dirname(kept_names[k]), src_dir)))
                     kept_names[k] = name_k
             t = nl.join(patched[-1])
             notes.append(f'в расписание добавлено отчётных шагов оригинала: {n_extra} (номера шагов рестарта совпадут с картами модели)')
-    t = nl.join(abs_includes([ln.rstrip('\r') for ln in t.split('\n')], os.path.dirname(_abs(nm, src_dir))))   # вложенные include - абсолютными путями на оригинал
+    t = nl.join(abs_includes([ln.rstrip('\r') for ln in t.split('\n')], os.path.dirname(path), src_dir))   # вложенные include - абсолютными путями на оригинал
     inc_name = f'sch_{name}.inc'
-    prior_text = nl.join(prior)
     if prefix_only:
         sched_text, steps, rep = nl.join(rr.cut_schedule(t, start, preserve_mults=True)), [], {'hist_rates': {}}
     else:
@@ -270,9 +279,9 @@ def build_case(src_data: str, workdir: str, start: datetime, regimes: Dict[str, 
         blocks = scan_dates(t.splitlines())
         if blocks and blocks[-1]['items'] and blocks[-1]['items'][-1][1] == start:
             for _, _, following_name in recs[len(kept) + 1:]:
-                following_path = _abs(following_name, src_dir)
-                following, _ = _read(following_path)
-                following_lines = abs_includes(following.splitlines(), os.path.dirname(following_path))
+                following_path = require_include(following_name, src_dir, src_dir)
+                following, _ = read_schedule_file(following_path, src_dir)
+                following_lines = abs_includes(following.splitlines(), os.path.dirname(following_path), src_dir)
                 following_dates = scan_dates(following_lines)
                 prefix = following_lines[:following_dates[0]['start']] if following_dates else following_lines
                 if any(_clean(line).upper() in ('TSTEP', 'TIME', 'END') for line in prefix):
@@ -281,17 +290,20 @@ def build_case(src_data: str, workdir: str, start: datetime, regimes: Dict[str, 
                 continuation.extend(prefix)
                 if following_dates:
                     break
-        history_on_day = _expand_day_includes(rr.events_on_date(t, start, preserve_mults=True) + continuation, src_dir)
-        sched_text, steps, rep = rr.build_test_schedule(t, start, regimes, mults, step_days, extra_lines, prior_text=prior_text,
+        previous = rr.cut_schedule(t, start, preserve_mults=True)
+        prior.extend(expand_includes(previous, src_dir, src_dir))
+        original_day = rr.events_on_date(t, start, preserve_mults=True) + continuation
+        history_on_day = list(expand_includes(original_day, src_dir, src_dir, check=_check_day_include))
+        sched_text, steps, rep = rr.build_test_schedule(t, start, regimes, mults, step_days, extra_lines,
                                                        work_min=work_min, rest_min=rest_min, work_steps=work_steps,
-                                                       day_lines=continuation, day_history=history_on_day, preserve_mults=True)
+                                                       day_lines=continuation, day_history=history_on_day, preserve_mults=True, history_before=prior)
     os.makedirs(workdir, exist_ok=True)
     with open(os.path.join(workdir, inc_name), 'w', encoding=e if e != 'utf-8-sig' else 'utf-8', newline='') as f:
         f.write(sched_text)
     new_body = body[:j + 1]
     for k, (ii, jj, nn) in enumerate(kept):
-        new_body[jj] = _rewrite_include(new_body[jj], kept_names[k])
-    new_body[j] = _rewrite_include(new_body[j], inc_name)
+        _rewrite_include(new_body, ii, jj, kept_names[k])
+    _rewrite_include(new_body, i, j, inc_name)
     data_name = os.path.basename(src_data)
     data_text = head_text + nl + nl.join(new_body + ['', 'END', ''])
     dest = os.path.join(workdir, data_name)
