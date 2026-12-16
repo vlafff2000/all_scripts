@@ -27,6 +27,7 @@ export default function Adapt() {
   const [overrides, setOverrides] = useState<Record<string, boolean>>({})
   const [studyOv, setStudyOv] = useState<Record<string, boolean>>({})
   const [sel, setSel] = useState<AdaptSelection | null>(null)
+  const [modeStudy, setModeStudy] = useState('')
   const [filter, setFilter] = useState('all')
   const [kit, setKit] = useState('')
   const [msg, setMsg] = useState('')
@@ -62,7 +63,15 @@ export default function Adapt() {
     const c = await getAdaptColumns(r.path)
     setColsInfo(c); setCols(c.detected)
   })
-  const run = (o = overrides, so = studyOv) => guard(async () => { const r = await adaptSelect({ ...req(), overrides: o, study_overrides: so }); setSel(r); setCols(r.cols) })
+  const run = (o = overrides, so = studyOv, nextSettings = set) => guard(async () => { const r = await adaptSelect({ ...req(), settings: nextSettings, overrides: o, study_overrides: so }); setSel(r); setCols(r.cols) })
+  const studyModes = sel?.studies.find(s => s.key === modeStudy) ?? sel?.studies[0]
+  const applyModes = (key: string, value: string) => {
+    const next = { ...set, mode_overrides: { ...set.mode_overrides } }
+    if (value.trim()) next.mode_overrides[key] = value.trim()
+    else delete next.mode_overrides[key]
+    setSettings(next)
+    run(overrides, studyOv, next)
+  }
   const toggle = (well: string, on: boolean) => { const o = { ...overrides, [well]: on }; setOverrides(o); run(o) }
   /** Ручное решение по исследованию; «Как решила программа» убирает его из сохранённых решений. */
   const decide = (key: string, d: Decision) => {
@@ -197,6 +206,51 @@ export default function Adapt() {
         </div>
         <p className="muted small">Для каждой модели комплект сохраняется в её служебной папке Schedule.</p>
         <AdaptTableWindow data={{ kind: 'wells', rows, bounds: cfg.well_bounds, pm, dm, busy }} onAction={tableAction} />
+        <details>
+          <summary>Входной контроль режимов</summary>
+          <p className="muted small">Проверьте состав режимов до запуска. Отмеченные обратные режимы остаются в подборе, если они согласованы с остальными замерами.</p>
+          <div className="row">
+            <label>Отбор <select disabled={busy} value={set.mode_review ?? 'recommended'} onChange={event => {
+              const next = { ...set, mode_review: event.target.value as AdaptSettings['mode_review'] }
+              setSettings(next); run(overrides, studyOv, next)
+            }}><option value="recommended">По входному контролю</option><option value="all">Все кондиционные</option></select></label>
+            <label><input disabled={busy} type="checkbox" checked={set.mode_order ?? false} onChange={event => {
+              const next = { ...set, mode_order: event.target.checked }
+              setSettings(next); run(overrides, studyOv, next)
+            }} /> Порядок строк проверен по журналу ГДИ</label>
+            <form className="row" onSubmit={event => {
+              event.preventDefault()
+              const next = { ...set, mode_threshold: Number(new FormData(event.currentTarget).get('modeThreshold')) }
+              setSettings(next); run(overrides, studyOv, next)
+            }}>
+              <label>Порог отклонения ΔP², % <input name="modeThreshold" type="number" min={1} max={100} step="any"
+                required defaultValue={set.mode_threshold ?? 25} /></label>
+              <button type="submit" disabled={busy}>Применить порог</button>
+            </form>
+          </div>
+          {studyModes && <>
+            <label>Исследование <select value={studyModes.key} onChange={event => setModeStudy(event.target.value)}>
+              {sel.studies.map(study => <option key={study.key} value={study.key}>{study.well} · {study.date}</option>)}
+            </select></label>
+            <form className="row" key={studyModes.key + studyModes.modes_manual} onSubmit={event => {
+              event.preventDefault(); applyModes(studyModes.key, String(new FormData(event.currentTarget).get('modes') ?? ''))
+            }}>
+              <label>Номера режимов для подбора <input name="modes" placeholder="Например, 1, 3, 4" defaultValue={studyModes.modes_manual} /></label>
+              <button type="submit" disabled={busy}>Применить выбор режимов</button>
+              <button type="button" disabled={busy || !studyModes.modes_manual} onClick={() => applyModes(studyModes.key, '')}>Вернуть общий отбор</button>
+            </form>
+            {studyModes.reasons && <p className="muted small">{studyModes.reasons}</p>}
+            <div className="scroll"><table className="data-grid dense">
+              <thead><tr><th>Режим</th><th>Q, тыс. м³/сут</th><th>ΔP², бар²</th><th>Ход</th><th>Отклонение, %</th><th>Решение</th><th>В подборе</th><th>Причина</th></tr></thead>
+              <tbody>{studyModes.modes.map(mode => <tr key={mode.number}>
+                <td>{mode.number}</td><td>{mode.q == null ? '—' : (mode.q / 1000).toLocaleString('ru-RU')}</td>
+                <td>{mode.dp2?.toLocaleString('ru-RU', { maximumFractionDigits: 2 }) ?? '—'}</td>
+                <td>{mode.branch}</td><td>{mode.residual_pct?.toFixed(1) ?? '—'}</td>
+                <td>{mode.decision}</td><td>{mode.included ? 'Да' : 'Нет'}</td><td>{mode.notes.join(' · ')}</td>
+              </tr>)}</tbody>
+            </table></div>
+          </>}
+        </details>
         <AdaptTableWindow data={{ kind: 'studies', rows: sel.studies, busy }} onAction={tableAction} />
         {sel.model_only.length > 0 && <p className="muted small">В модели есть, а исследований нет: {sel.model_only.slice(0, 60).join(', ')}{sel.model_only.length > 60 ? ' …' : ''}</p>}
       </AdaptStep>}

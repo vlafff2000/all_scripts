@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
+
+from pxg_core import gdi_mode_qc
 
 from . import quality
 from .gdi import GDI, fit_ab, to_base_units
@@ -73,7 +75,14 @@ class Settings:
     date_fix_ref: str = ""                # файл со средним давлением по объекту (.gasatlas.zip/.parquet/.csv/.xlsx); пусто - из проекта Атласа
     date_keep: List[str] = field(default_factory=list)   # «скважина@ГГГГ-ММ-ДД» исходных дат, которые инженер велел не трогать
 
+    mode_review: str = 'recommended'
+    mode_threshold: float = gdi_mode_qc.DEFAULT_THRESHOLD
+    mode_order: bool = False
+    mode_overrides: Dict[str, str] = field(default_factory=dict)
+
     def validate(self) -> None:
+        if self.mode_review not in ('recommended', 'all') or not 1 <= self.mode_threshold <= 100:
+            raise ValueError('Проверьте вариант отбора режимов и порог от 1 до 100 %.')
         if self.p_units not in P_UNITS:
             raise ValueError("Единицы давления: %s" % ", ".join(P_UNITS))
         if self.q_units not in Q_UNITS:
@@ -123,6 +132,9 @@ def build_studies(df: pd.DataFrame, cols: Dict[str, str], st: Settings) -> Tuple
         raise ValueError("В БД ГДИ не указаны столбцы: %s. Есть: %s" % (", ".join(miss), ", ".join(str(c) for c in df.columns if not str(c).startswith("Unnamed"))))
     d = df[need].copy()
     d.columns = ["w", "d", "wbp", "bhp", "q"]
+    method_col = next((name for name in df if str(name).strip().lower() in ('метод', 'метод гди', 'вид исследования', 'method')), None)
+    if method_col is not None:
+        d['method'] = df[method_col]
     n0 = len(d)
     d["wbp"], d["bhp"], d["q"] = (_numbers(d[c]) for c in ("wbp", "bhp", "q"))
     d["d"] = _dates(d["d"])
@@ -130,12 +142,12 @@ def build_studies(df: pd.DataFrame, cols: Dict[str, str], st: Settings) -> Tuple
         # В книге из отчётов шапка исследования заполнена только в первой строке блока.
         starts = df["№ п/п"].notna() | d["w"].notna()
         rows = ~starts & df["№ режима"].notna()
-        headers = ["w", "d", "wbp"]
+        headers = ["w", "d", "wbp"] + (["method"] if method_col is not None else [])
         d.loc[rows, headers] = d[headers].groupby(starts.cumsum()).ffill().loc[rows, headers]
-    d = d.dropna()
+    d = d.dropna(subset=["w", "d"])
     notes: List[str] = []
     if len(d) < n0:
-        notes.append("Пропущено строк без скважины, даты или значений: %d из %d" % (n0 - len(d), n0))
+        notes.append("Пропущено строк без скважины или даты: %d из %d" % (n0 - len(d), n0))
     d["w"] = d["w"].map(clean_name)
     d["d"] = d["d"].dt.normalize()
     if st.from_date:
@@ -145,14 +157,46 @@ def build_studies(df: pd.DataFrame, cols: Dict[str, str], st: Settings) -> Tuple
         wbp = to_base_units(g["wbp"].values, st.p_units, "pressure")
         bhp = to_base_units(g["bhp"].values, st.p_units, "pressure")
         q = to_base_units(g["q"].values, st.q_units, "flow_rate")
+        input_modes = [(i, finite_value(x), finite_value(a), finite_value(b))
+                       for i, (x, a, b) in enumerate(zip(q, wbp, bhp), 1)]
+        method = ' '.join(dict.fromkeys(str(v) for v in g.get('method', pd.Series(dtype=str)).dropna()))
         ok = np.isfinite(wbp) & np.isfinite(bhp) & np.isfinite(q) & (wbp > bhp) & (q > 0)
-        if not ok.any():
-            continue
         wbp, bhp, q = wbp[ok], bhp[ok], q[ok]
         a, b = fit_ab(q, wbp, bhp, st.ab_q_units)
         notes_g = [] if ok.all() else ["отброшено режимов (Pзаб >= Pпл или Q <= 0): %d" % int((~ok).sum())]
-        out.append(GDI(wname=w, date=day.to_pydatetime(), wbp=wbp, bhp=bhp, q=q, a=a, b=b, notes=notes_g, n_dropped=int((~ok).sum())))
+        out.append(GDI(wname=w, date=day.to_pydatetime(), wbp=wbp, bhp=bhp, q=q, a=a, b=b, notes=notes_g, n_dropped=int((~ok).sum()), input_modes=input_modes, method=method))
     return out, notes
+
+
+def finite_value(value):
+    return float(value) if np.isfinite(value) else None
+
+
+def review_modes(g, st, cfg):
+    records = getattr(g, 'input_modes', None) or [(i, float(q), float(a), float(b))
+                                for i, (q, a, b) in enumerate(zip(g.q, g.wbp, g.bhp), 1)]
+    modes = gdi_mode_qc.assess(records, order=[r[0] for r in records] if st.mode_order else None,
+                              threshold=st.mode_threshold, method=g.method)
+    manual = st.mode_overrides.get(study_key(g.wname, g.date), '')
+    issue = ''
+    try:
+        use = gdi_mode_qc.selected_numbers(modes, 'manual' if manual else st.mode_review, manual)
+    except ValueError as exc:
+        use, issue = set(), str(exc)
+    picked = [mode for mode in modes if mode.number in use]
+    if (manual or len(picked) < sum(mode.decision != 'Некондиционный' for mode in modes)) and not issue:
+        if len(gdi_mode_qc.levels(picked)) < 3:
+            issue = 'После отбора нужны минимум три различимых положительных дебита.'
+            picked = []
+    audit = [dict(asdict(mode), included=any(p.number == mode.number for p in picked)) for mode in modes]
+    if not picked:
+        return g, quality.QC('bad', [issue or 'Нет кондиционных рабочих режимов.']), audit, manual, True
+    q, pl, bhp = (np.array([getattr(mode, col) for mode in picked]) for col in ('q', 'reservoir', 'bottom'))
+    a, b = fit_ab(q, pl, bhp, st.ab_q_units)
+    reviewed = replace(g, q=q, wbp=pl, bhp=bhp, a=a, b=b)
+    if len(picked) < len(modes):
+        reviewed.notes = [*g.notes, 'Режимы в подборе: ' + ', '.join(str(mode.number) for mode in picked)]
+    return reviewed, quality.assess(reviewed, cfg), audit, manual, False
 
 
 def model_wells(path: str) -> List[str]:
@@ -217,8 +261,11 @@ class StudyRow:
     manual: Optional[bool]        # решение инженера; None - не трогали
     use: bool                     # итог: берётся в расчёт
 
+    modes: list = field(default_factory=list)
+    modes_manual: str = ''
+
     def to_dict(self) -> dict:
-        return dict(well=self.well, model=self.model, date=self.date.strftime("%Y-%m-%d"), key=self.key, status=self.status,
+        return dict(modes=self.modes, modes_manual=self.modes_manual, well=self.well, model=self.model, date=self.date.strftime("%Y-%m-%d"), key=self.key, status=self.status,
                     reasons=self.reasons, warnings=self.warnings, n_regimes=self.n_regimes,
                     a=None if not np.isfinite(self.a) else self.a, b=None if not np.isfinite(self.b) else self.b,
                     auto=self.auto, manual=self.manual, use=self.use)
@@ -271,16 +318,17 @@ def select(studies: Sequence[GDI], cfg, st: Settings, model: Optional[Sequence[s
             row.model = m or ""
         else:
             row.model = w
-        qcs = [(g, quality.assess(g, cfg)) for g in lst]
+        reviewed = [review_modes(g, st, cfg) for g in lst]
+        qcs = [(g, q) for g, q, _, _, _ in reviewed]
         manual = [so.get(study_key(w, g.date)) for g, _ in qcs]
-        use = [q.status in allowed if m is None else m for (_, q), m in zip(qcs, manual)]
+        use = [not blocked and (q.status in allowed if m is None else m) for (_, q, _, _, blocked), m in zip(reviewed, manual)]
         row.n_usable = sum(1 for _, q in qcs if q.status in allowed)
         row.manual = sum(1 for m in manual if m is not None)
         sel.manual += row.manual + (1 if w in overrides else 0)
-        for (g, q), m, u in zip(qcs, manual, use):
+        for (g, q, audit, manual_modes, blocked), m, u in zip(reviewed, manual, use):
             sel.studies.append(StudyRow(well=w, model=row.model, date=g.date, key=study_key(w, g.date), status=q.status,
                                         reasons=q.reasons, warnings=q.warnings, n_regimes=len(g.q), a=g.a, b=g.b,
-                                        auto=q.status in allowed, manual=m, use=u))
+                                        auto=q.status in allowed, manual=m, use=u, modes=audit, modes_manual=manual_modes))
         chosen = [(g, q, m) for (g, q), m, u in zip(qcs, manual, use) if u]
         if model is not None and not row.model:
             row.note = "нет в модели"

@@ -44,6 +44,12 @@ def _merge_settings(raw: Optional[dict]) -> selection.Settings:
         clean["date_fix_ref"] = str(clean["date_fix_ref"]).strip().strip('"')
     if "date_keep" in clean:
         clean["date_keep"] = [str(x) for x in (clean["date_keep"] or [])]
+    if 'mode_threshold' in clean:
+        clean['mode_threshold'] = float(clean['mode_threshold'])
+    if 'mode_overrides' in clean:
+        if not isinstance(clean['mode_overrides'], dict):
+            raise ValueError('Неверный список ручных решений по режимам.')
+        clean['mode_overrides'] = {str(k): str(v) for k, v in clean['mode_overrides'].items() if str(v).strip()}
     st = selection.Settings(**clean)
     st.validate()
     return st
@@ -64,7 +70,7 @@ def read_columns(path: str, sheet: str = "") -> dict:
 
 
 def _studies(path: str, sheet: str, cols: dict, st: selection.Settings):
-    key = (os.path.abspath(path), os.path.getmtime(path), sheet, tuple(sorted(cols.items())), st.p_units, st.q_units, st.from_date)
+    key = (os.path.abspath(path), os.path.getmtime(path), sheet, tuple(sorted(cols.items())), st.p_units, st.q_units, st.ab_q_units, st.from_date)
     if key not in _cache:
         if len(_cache) > 4:
             _cache.pop(next(iter(_cache)))
