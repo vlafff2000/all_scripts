@@ -138,14 +138,14 @@ export interface GisCatalog {
   xy: Record<string, [number, number]>
   contacts?: { season: string; pack: string; count: number }[]
   packs: string[]; seasons: { key: string; wells: number }[]; metrics: { key: string; label: string }[]; note: string }
-export interface GisValues { values: Record<string, number>; dates: Record<string, string>; options: Record<string, string[]>; title: string; warnings: string[] }
+export interface GisValues { values: Record<string, number>; dates: Record<string, string>; options: Record<string, string[]>; title: string; warnings: string[]; derived?: string[] }
 /** ГВК модели и отклонение «модель − факт» из последнего сравнения в ГДМ. */
 export interface GisModel { model: Record<string, number>; delta: Record<string, number>; dates: Record<string, string>; info: string; warnings: string[] }
 export const getGisModel = (pack: string, season: string) => call<GisModel>('/api/gis/model?' + new URLSearchParams({ pack, season }))
 /** ГВК всех скважин модели на шаге рестарта у даты («» — последний); preset — пресет критерия «газ». */
 /** ГВК всех скважин модели по нескольким критериям (варианты из настройки, см. parseSpec). */
-export const getGisModelWellsVariants = (model: string, date: string, spec: [string, number[]][]) => call<GisVariants>('/api/gis/model-wells-variants?' + new URLSearchParams({ model, date, spec: JSON.stringify(spec) }))
-export const getGisModelWells = (model: string, date: string, preset: string) => call<GisModelWells>('/api/gis/model-wells?' + new URLSearchParams({ model, date, preset }))
+export const getGisModelWellsVariants = (model: string, date: string, spec: [string, number[]][], historical = false) => call<GisVariants>('/api/gis/model-wells-variants?' + new URLSearchParams({ model, date, spec: JSON.stringify(spec), history: historical ? '1' : '0' }))
+export const getGisModelWells = (model: string, date: string, preset: string, historical = false) => call<GisModelWells>('/api/gis/model-wells?' + new URLSearchParams({ model, date, preset, history: historical ? '1' : '0' }))
 /** Кровля пласта из модели: растр отметок (а.о.) верха ячеек слоя; строки идут по возрастанию Y, пропуск — null. */
 export interface RoofGrid { x0: number; y0: number; dx: number; dy: number; nx: number; ny: number; z: (number | null)[][]; layers: number; note: string; mapaxes?: boolean }
 /** Многоугольники из файла «имя X Y» (координаты как в XY tNavigator). */
@@ -161,8 +161,8 @@ export const getObservers = () => call<Observers>('/api/observers')
 export const getGis = () => call<GisCatalog>('/api/gis')
 export const getIsobars = (horizon: string, day: string, window: string) =>
   call<GisValues>('/api/gis/isobars?' + new URLSearchParams({ horizon, day, window }))
-export const getGisValues = (pack: string, metric: string, season: string, against: string, pins: Record<string, string>) =>
-  call<GisValues>('/api/gis/values?' + new URLSearchParams({ pack, metric, season, against, pins: Object.entries(pins).map(([w, d]) => `${w}:${d}`).join(',') }))
+export const getGisValues = (pack: string, metric: string, season: string, against: string, pins: Record<string, string>, asOf = '') =>
+  call<GisValues>('/api/gis/values?' + new URLSearchParams({ pack, metric, season, against, as_of: asOf, pins: Object.entries(pins).map(([w, d]) => `${w}:${d}`).join(',') }))
 export const getParams = () => call<{ items: ParamItem[] }>('/api/params')
 export const getParam = (table: string, column: string, agg: string, element = '') =>
   call<ParamValues>('/api/param?' + new URLSearchParams({ table, column, agg, element }))

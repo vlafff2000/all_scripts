@@ -28,6 +28,23 @@ try {
   assert.equal(contact(-660).shares[0].share, 1)
   assert.notEqual(contact(-660).d, contact(-670).d)
   assert.equal(contact(-900).d, '')
+  const { compareWells, fmtResidual, medianSurveyDate } = await server.ssrLoadModule('/src/allWells.ts')
+  const mapPoint = (n, v, edge = false) => ({ w: 'W' + n, n, x: n, y: n,
+    td: v, tdi: v, lo: v, loi: v, torn: false, edge, edge_td: edge, edge_lo: edge })
+  const surveys = { values: { 1: -670, 2: -670, 3: -670, 4: -670, 5: -671 },
+    dates: { 1: '2023-02-02', 2: '2023-02-20', 3: '2023-02-26' }, derived: ['1'] }
+  const restart = { date: '2023-02-01', points: [mapPoint(1, -665), mapPoint(2, -680), mapPoint(3, -667, true),
+    mapPoint(4, -665), mapPoint(5, -674), mapPoint(6, -680)], ambiguous: [2], no_gas: [] }
+  const rows = new Map(compareWells(surveys, restart, 'td', 'interp', new Set(['4']), new Set(['W5'])).map(r => [r.well, r]))
+  assert.equal(rows.get('1').delta, 5)
+  assert.match(rows.get('1').note, /раньше отбивки/)
+  assert.match(rows.get('2').note, /Неоднозначный/)
+  assert.equal(rows.get('3').delta, undefined)
+  assert.equal(rows.get('4').delta, undefined)
+  assert.equal(rows.get('5').delta, undefined)
+  assert.equal(rows.get('6').delta, undefined)
+  assert.match(fmtResidual([...rows.values()]), /Пар 1/)
+  assert.equal(medianSurveyDate(surveys.dates), '2023-02-20')
   const pressure = isolines(points.map(p => ({ ...p, v: p.v + 720 })), 5, 5, 1.5)
   assert.deepEqual(pressure.lines.map(l => l.level), [45, 50, 55, 60])
   assert.ok(pressure.lines.every(l => !l.d.includes('NaN')))

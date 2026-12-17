@@ -129,10 +129,12 @@ def iter_restart_steps(path: str) -> Iterator[RestartStep]:
             if b.keyword == "SEQNUM" and cur:
                 yield RestartStep(seq, date, cur)
                 cur, seq, date = [], None, None
+            first_header = b.keyword == "INTEHEAD" and not any(x.keyword == "INTEHEAD" for x in cur)
             cur.append(b)
             if b.keyword == "SEQNUM":
                 seq = int(v[0])
-            elif b.keyword == "INTEHEAD":
+            elif first_header:
+                # После глобального заголовка в том же шаге бывают INTEHEAD локальных сеток.
                 date = _date_from_intehead(v)
         if cur:
             yield RestartStep(seq, date, cur)

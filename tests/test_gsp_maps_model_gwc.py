@@ -81,3 +81,26 @@ def test_forecast_and_repeated_seqnum_do_not_replace_history(tmp_path):
     assert auto["date"] == "2026-01-01" and auto["points"]
     chosen = model_gwc.all_wells(anchor, "2038-01-01", _crit(0.3))
     assert chosen["date"] == "2038-01-01" and not chosen["points"]
+
+
+def test_local_grid_header_does_not_replace_global_restart_date(tmp_path):
+    from tests.test_tnav_indicators import _blk
+    anchor = _egrid(tmp_path / "M.EGRID")
+    path = tmp_path / "M.UNRST"
+    _unrst(path, [SG], [PORV], with_wells=True)
+    local = [0] * 300
+    local[64:67] = [1, 1, 2038]
+    path.write_bytes(path.read_bytes() + _blk("LGR", "CHAR", ["LOCAL"]) + _blk("INTEHEAD", "INTE", local))
+    actual = model_gwc.all_wells(anchor, "2026-01-01", _crit(0.3))
+    assert actual["dates"] == ["2026-01-01"] and actual["points"]
+
+
+def test_forecast_only_model_preserves_dates_for_manual_selection(tmp_path):
+    import struct
+    anchor = _egrid(tmp_path / "M.EGRID")
+    path = tmp_path / "M.UNRST"
+    _unrst(path, [SG], [PORV], with_wells=True)
+    path.write_bytes(path.read_bytes().replace(struct.pack(">i", 2026), struct.pack(">i", 2090)))
+    auto = model_gwc.all_wells(anchor, "2090-01-01", _crit(0.3), historical_only=True)
+    assert auto["date"] == "" and auto["dates"] == ["2090-01-01"] and "прогнозные" in auto["note"]
+    assert model_gwc.all_wells(anchor, "2090-01-01", _crit(0.3))["points"]

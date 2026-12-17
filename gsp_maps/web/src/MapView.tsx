@@ -12,10 +12,11 @@ import BgPanel from './BgPanel'
 import LayersGrip from './LayersGrip'
 import { bgAlign, bgOpacity, bgShow, useBgUrl } from './background'
 import { alignTransform, applyAffine, FLIP_Y, polyAlign, polyStyles, styleOf, usePolygons } from './polygons'
-import { ALL_CRITERION_SPEC, AW_MODES, AW_DEPTHS, awDeviation, awResidual, awValue, type AwDepth, type AwMode, type AwPoint, type GisModelWells, type GisVariants } from './allWells'
+import { ALL_CRITERION_SPEC, AW_MODES, AW_DEPTHS, awDeviation, awValue, compareWells, fmtResidual, modelContactPoints, type AwDepth, type AwMode, type AwPoint, type GisModelWells, type GisVariants } from './allWells'
 import PaletteEditor from './PaletteEditor'
 import { defOf, gradientStops, paletteAt, setOverride, usePaletteOverride } from './palette'
 import { SelectionMenu } from './SelectionMenu'
+import { ContactComparisonControls, CONTACT_COLORS, type ContactComparison } from './GwcComparison'
 import { PAINTS, ATLAS_AGGS, GAS, SEASON_STOPS, SEASON_STOPS_DARK, WATER_STOPS, type PaintData, paintFor, rampColor, paintColor, scopeKeys, waterMonths, type Paint, type Scope, MONTH_NAME, MONTH_SHORT, SeasonCalc, WATER, fmt1, fmtDay, fmtMln, fmtPct, fmtTh, contourLines, fillRoofGaps, parseRefWells, REF_PRESET_AN2025, gwcContour, gwcUnified, isolines, niceLevelStep, monthOf, niceStep, place, sectorPath, waterByWell, type GwcParams, type GwcUnified, type IsoResult, type RoofRaster } from './model'
 
 /** Цвета вариантов критерия: одинаковы на карте, в списке вариантов панели и в подписях изолиний. */
@@ -29,6 +30,7 @@ export interface AtlasPicker { items: ParamItem[]; pick: string; agg: string; el
 /** Раскраска по моделям tNavigator: выбор моделей и вектора (панель) и значения на карте (paint). */
 /** Режим «ГИС и ГВК»: что выбрано и что можно выбрать; замер скважины закрепляется вручную (pins), по умолчанию берётся последний в сезоне. */
 export interface GisPicker {
+  comparison: ContactComparison
   slice: boolean; windowDays: string; catalog: GisCatalog | null; pack: string; metric: string; season: string; against: string; pins: Record<string, string>
   options: Record<string, string[]>; dates: Record<string, string>; paint: PaintData | null
   iso: { on: boolean; step: string; reach: string }; isoNote: string
@@ -37,7 +39,7 @@ export interface GisPicker {
   source: 'fact' | 'model' | 'delta'; modelInfo: string; error?: string
   gwc: { on: boolean; mode: 'unified' | 'plane' | 'idw'; par: GwcParams; excl: Set<string> }
   /** ГВК по всем скважинам модели (выключено по умолчанию): модель, срез, способ и глубина, порог Sg, порог подсказки о выбросе, исключённые скважины. */
-  allWells: { on: boolean; model: string; models: TnavModel[]; date: string; dates: string[]; mode: AwMode; depth: AwDepth; preset: string; presets: { id: string; title: string }[]; outlier: string; excl: Set<string>; data: GisModelWells | null; err: string; fact: Record<string, number> | null; multi: boolean; spec: string; variants: GisVariants | null; variantsErr: string; variantsBusy: boolean }
+  allWells: { on: boolean; model: string; models: TnavModel[]; date: string; dates: string[]; mode: AwMode; depth: AwDepth; preset: string; presets: { id: string; title: string }[]; outlier: string; excl: Set<string>; data: GisModelWells | null; err: string; multi: boolean; spec: string; variants: GisVariants | null; variantsErr: string; variantsBusy: boolean }
   roof: { on: boolean; model: string; layer: string; step: string; models: TnavModel[]; note: string; grid: RoofRaster | null }
   onChange: (p: { slice?: boolean; horizon?: string; day?: string; windowDays?: string; pack?: string; metric?: string; season?: string; against?: string; pins?: Record<string, string>; iso?: boolean; isoStep?: string; isoReach?: string; source?: 'fact' | 'model' | 'delta'; roofOn?: boolean; roofModel?: string; roofLayer?: string; roofStep?: string; gwcOn?: boolean; gwcMode?: 'unified' | 'plane' | 'idw'; gwcPar?: Partial<GwcParams>; gwcToggle?: string; gwcReset?: boolean; awOn?: boolean; awModel?: string; awDate?: string; awMode?: AwMode; awDepth?: AwDepth; awPreset?: string; awMulti?: boolean; awSpec?: string; awOutlier?: string; awToggle?: string; awReset?: boolean }) => void
 }
@@ -205,7 +207,7 @@ function ObserverControls({ obs }: { obs: GisPicker['obs'] }) {
     </div>}
   </>
 }
-function GisControls({ slice, windowDays, gwcShares, catalog, pack, metric, season, against, pins, options, dates, iso, isoNote, obs, source, modelInfo, roof, gwc, gwcNote, allWells: aw, awNote, error, onChange }: GisPicker & { gwcNote: string; gwcShares: GwcUnified['shares']; awNote: string }) {
+function GisControls({ comparison, showResidual, setShowResidual, slice, windowDays, gwcShares, catalog, pack, metric, season, against, pins, options, dates, iso, isoNote, obs, source, modelInfo, roof, gwc, gwcNote, allWells: aw, awNote, error, onChange }: GisPicker & { gwcNote: string; gwcShares: GwcUnified['shares']; awNote: string; showResidual: boolean; setShowResidual: (enabled: boolean) => void }) {
   const [well, setWell] = useState('')
   if (!catalog) return error ? <p className="note warning">{error}</p> : <p className="muted">Читаю базу ГИС…</p>
   const pressure = source === 'fact' && metric === 'pressure670'
@@ -213,7 +215,7 @@ function GisControls({ slice, windowDays, gwcShares, catalog, pack, metric, seas
   const series = catalog.pressure?.find(h => h.name === pack)
   const multi = Object.keys(options).sort((a, b) => Number(a) - Number(b))
   const w = multi.includes(well) ? well : multi[0] ?? ''
-  const cur = pins[w] || (dates[w] ?? '')
+  const cur = dates[w] ?? ''
   return <>
     {error && <p className="note warning">{error}</p>}
     <select value={pressure ? 'pressure' : aw.on ? 'live' : source} onChange={e => {
@@ -240,14 +242,14 @@ function GisControls({ slice, windowDays, gwcShares, catalog, pack, metric, seas
     {!catalog.packs.length && <span className="muted">{catalog.note}</span>}
     <select value={pack} onChange={e => onChange({ pack: e.target.value })} aria-label="Пачка">
       {catalog.packs.map(p => <option key={p} value={p}>Пачка: {p} · ГВК {catalog.contacts?.find(c => c.pack === p && c.season === season)?.count ?? 0}</option>)}</select>
-    {source === 'fact' && <select value={metric} onChange={e => onChange({ metric: e.target.value })} aria-label="Показатель ГИС">
+    {source === 'fact' && !aw.on && <select value={metric} onChange={e => onChange({ metric: e.target.value })} aria-label="Показатель ГИС">
       {catalog.metrics.map(m => <option key={m.key} value={m.key}>{m.label}</option>)}</select>}
     <select value={season} onChange={e => onChange({ season: e.target.value })} aria-label="Сезон замера">
       {catalog.seasons.map(s => <option key={s.key} value={s.key}>{s.key} · скважин {s.wells}</option>)}</select>
-    {source === 'fact' ? <select value={against} onChange={e => onChange({ against: e.target.value })} aria-label="Сравнить с сезоном">
+    {!aw.on && (source === 'fact' ? <select value={against} onChange={e => onChange({ against: e.target.value })} aria-label="Сравнить с сезоном">
       <option value="">Без сравнения</option>
       {catalog.seasons.filter(s => s.key !== season).map(s => <option key={s.key} value={s.key}>Изменение к: {s.key}</option>)}</select>
-      : <span className="muted">{modelInfo || 'Берётся последнее сравнение из «Планшета ГВК» в ГДМ.'} Исключённые там пары не показываются.</span>}
+      : <span className="muted">{modelInfo || 'Берётся последнее сравнение из «Планшета ГВК» в ГДМ.'} Исключённые там пары не показываются.</span>)}
     </>}
     {contact && <select aria-label="Построение ГВК" value={slice && iso.on ? 'slice' : roof.on && gwc.on ? 'roof' : 'levels'}
       onChange={e => onChange({ slice: e.target.value === 'slice', iso: e.target.value !== 'roof', gwcOn: e.target.value === 'roof', gwcMode: 'unified', roofOn: e.target.value === 'roof' || roof.on })}>
@@ -268,11 +270,11 @@ function GisControls({ slice, windowDays, gwcShares, catalog, pack, metric, seas
     </div>}
     {!pressure && source === 'fact' && <label className="check"><input type="checkbox" checked={aw.on} onChange={e => onChange({ awOn: e.target.checked })} /> ГВК по всем скважинам модели</label>}
     {aw.on && <div className="gis-pin">
-      <span className="muted">Авто — срез SGAS, ближайший к медианной дате замеров ГИС, без замеров — к текущей дате. Расчёт по колоннам вскрытия всей модели, без фильтра по названию пачки ГИС.</span>
+      <span className="muted">Авто — ближайший исторический срез SGAS к медиане дат отбивок, а без дат — последний сохранённый исторический срез. Расчёт по колоннам вскрытия всей модели, без фильтра по названию пачки ГИС.</span>
       <select title={aw.models.find(m => m.id === aw.model)?.folder} value={aw.model} onChange={e => onChange({ awModel: e.target.value })} aria-label="Модель для ГВК по всем скважинам">
         <option value="">Выберите модель…</option>{aw.models.map(m => <option key={m.id} value={m.id}>{m.name} · {m.folder}</option>)}</select>
-      <select value={aw.date} onChange={e => onChange({ awDate: e.target.value })} aria-label="Срез модели">
-        <option value="">Автоматический выбор среза</option>
+      <select value={comparison.auto ? '' : aw.date} onChange={e => onChange({ awDate: e.target.value })} aria-label="Срез модели">
+        <option value="">Авто{aw.date ? ' · ' + aw.date : ''}</option>
         {aw.dates.map(d => <option key={d} value={d}>Срез модели: {d}</option>)}</select>
       <select value={aw.mode} onChange={e => onChange({ awMode: e.target.value as AwMode })} aria-label="Способ ГВК">{AW_MODES.map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select>
       <select value={aw.depth} onChange={e => onChange({ awDepth: e.target.value as AwDepth })} aria-label="Глубина ГВК">{AW_DEPTHS.map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select>
@@ -287,6 +289,8 @@ function GisControls({ slice, windowDays, gwcShares, catalog, pack, metric, seas
         {aw.variants && !aw.variantsBusy && <ul className="muted" style={{ margin: 0, paddingLeft: 18 }}>{aw.variants.variants.map((v, i) => <li key={v.label}><span aria-hidden="true" style={{ color: AW_COLORS[i % AW_COLORS.length], fontWeight: 700 }}>━━ </span>{v.label}: точек {v.points.length}, без газа {v.no_gas.length}</li>)}</ul>}</>}
       {aw.excl.size > 0 && <button type="button" onClick={() => onChange({ awReset: true })}>Вернуть исключённые ({aw.excl.size})</button>}
       <span className="muted">{awNote}</span>
+      {metric === 'gvk_abs_m' && <ContactComparisonControls data={comparison} catalog={catalog} pack={pack} primary={aw.data}
+        mode={aw.mode} depth={aw.depth} factExcl={gwc.excl} modelExcl={aw.excl} showResidual={showResidual} setShowResidual={setShowResidual} />}
     </div>}
     <ObserverControls obs={obs} />
     <label className="check"><input type="checkbox" checked={roof.on} onChange={e => onChange({ roofOn: e.target.checked })} /> Кровля пласта из модели</label>
@@ -439,7 +443,8 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
   useImperativeHandle(ref, () => ({
     fit: resetView,
     focus: (w: number) => {
-      const p = placed.find(q => q.well === w)
+      const pos = g.layout.mode === 'xy' && !spread ? gis?.catalog?.xy[String(w)] : undefined
+      const p = placed.find(q => q.well === w) ?? (pos ? { x: pos[0], y: -pos[1] } : null)
       if (!p) return
       const k = 2.6
       setView({ k, tx: size.w / 2 - k * (fit.s * p.x + fit.ox), ty: size.h / 2 - k * (fit.s * p.y + fit.oy) })
@@ -503,13 +508,16 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
   const K = fit.s * view.k
   // изолинии показателя ГИС: только на карте в координатах (не на схеме с разнесёнными скважинами)
   // ГВК по всем скважинам модели: колонны модели в координатах карты (Y с минусом, как у кровли); исключённые — вне изолиний
-  const awAll = useMemo((): AwPoint[] => (gis?.allWells.on && gis.allWells.data ? gis.allWells.data.points.map(p => ({ w: p.w, n: p.n, x: p.x, y: -p.y, v: awValue(p, gis.allWells.mode, gis.allWells.depth), torn: p.torn, edge: gis.allWells.mode === "td" ? p.edge_td : p.edge_lo })) : []),
+  const [showResidual, setShowResidual] = useState(false)
+  const awAll = useMemo((): AwPoint[] => gis?.allWells.on ? modelContactPoints(gis.allWells.data, gis.allWells.mode, gis.allWells.depth) : [],
     [gis?.allWells.on, gis?.allWells.data, gis?.allWells.mode, gis?.allWells.depth])
+  const comparisons = useMemo(() => gis?.allWells.on ? compareWells(gis.comparison.primaryFact, gis.allWells.data,
+    gis.allWells.mode, gis.allWells.depth, gis.gwc.excl, gis.allWells.excl) : [],
+    [gis?.allWells.on, gis?.comparison.primaryFact, gis?.allWells.data, gis?.allWells.mode, gis?.allWells.depth, gis?.gwc.excl, gis?.allWells.excl])
   const awOk = useMemo(() => awAll.filter(p => !p.edge && !gis?.allWells.excl.has(p.w)), [awAll, gis?.allWells.excl])
   const awRad = Math.max((Number(gis?.iso.reach) || 1.5) * spacing, 1e-9)
   const awDev = useMemo(() => awDeviation(awOk, awRad), [awOk, awRad])
   const awOut = Math.max(0, Number(gis?.allWells.outlier) || 0)
-  const awRes = useMemo(() => awResidual(awOk, gis?.allWells.fact ?? null), [awOk, gis?.allWells.fact])
   const awOutN = awOk.filter(p => !p.torn && awDev.has(p.w) && Math.abs(awDev.get(p.w) as number) > awOut).length
   const awTornN = awOk.filter(p => p.torn).length
   const isPressure = gis?.source === 'fact' && gis.metric === 'pressure670'
@@ -542,8 +550,9 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
   const awNote = !gis?.allWells.on ? '' : gis.allWells.err ? 'ГВК по всем скважинам не получен: ' + gis.allWells.err
     : !gis.allWells.models.length ? 'Добавьте папку с EGRID и UNRST в «Модели tNavigator».'
     : !gis.allWells.data ? 'Читаю кубы выбранной модели…'
-    : [`UNRST · ${gis.allWells.data.date} · ${gis.allWells.data.dates.length} дат с SGAS. ${gis.allWells.data.note}`, `Точек с газом ${awAll.length}, без газа ${gis.allWells.data.no_gas.length}, в расчёте ${awOk.length}. Без подтверждённого перехода газ–вода на краю сетки: ${awAll.filter(p => p.edge).length} (вне расчёта). ${gis.allWells.data.criterion}; критическая величина из ${gis.allWells.data.sgr_source}.`,
-      awRes.n ? `Невязка к ГИС (${awRes.n} скв.): медиана ${fmt1(awRes.median ?? 0)} м, средний модуль ${fmt1(awRes.mae ?? 0)} м.` : 'Невязки к ГИС нет: нет совпавших скважин или не выбран показатель ГВК.',
+    : !gis.allWells.data.date ? gis.allWells.data.note
+    : [`UNRST · ${gis.allWells.data.date || 'срез не выбран'} · ${gis.allWells.data.dates.length} дат с SGAS. ${gis.allWells.data.note}`, `Точек с газом ${awAll.length}, без газа ${gis.allWells.data.no_gas.length}, в расчёте ${awOk.length}. Без подтверждённого перехода газ–вода на краю сетки: ${awAll.filter(p => p.edge).length} (вне расчёта). ${gis.allWells.data.criterion}; критическая величина из ${gis.allWells.data.sgr_source}.`,
+      fmtResidual(comparisons),
       `Подсказки: разрыв контакта ${awTornN}, резкий выброс ${awOutN}. Клик по скважине исключает её из изолиний.`].join(' ')
   // изолинии показателя ГИС: только на карте в координатах (не на схеме с разнесёнными скважинами)
   const obsPts = useMemo(() => (options.paint === 'gis' && gis && !spread ? shownFunds(gis.obs).filter(o => o.x !== undefined && o.y !== undefined) : []), [options.paint, gis?.obs.on, gis?.obs.geoOn, gis?.obs.data, spread])
@@ -586,7 +595,7 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
     if (!gis.paint) return note('Изолиний нет: для выбранной пачки, показателя и сезона нет значений по скважинам.')
     if (spread) return note('На схеме с разнесёнными скважинами изолинии не строятся: выключите «Разнести скважины».')
     try {
-      const pts = gisPts.pts
+      const pts = isContact ? gisPts.pts.filter(p => !gis.gwc.excl.has(p.w)) : gisPts.pts
       if (pts.length < 3) return note(gisPtsNote(pts.length))
       const vs = pts.map(p => p.v)
       const step = Number(gis.iso.step) || niceLevelStep((Math.max(...vs) - Math.min(...vs)) || 1)
@@ -594,7 +603,7 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
     } catch (e) {
       return note('Изолинии не построены из-за ошибки: ' + String((e as Error)?.message || e))
     }
-  }, [structural, physical, level, isPressure, isContact, options.paint, gis?.iso.on, gis?.iso.step, gis?.iso.reach, gis?.paint, gis?.allWells.on, gis?.allWells.multi, gis?.source, gis?.metric, gis?.against, awOk, gisPts, spacing, spread])
+  }, [structural, physical, level, isPressure, isContact, options.paint, gis?.iso.on, gis?.iso.step, gis?.iso.reach, gis?.paint, gis?.allWells.on, gis?.allWells.multi, gis?.source, gis?.metric, gis?.against, gis?.gwc.excl, awOk, gisPts, spacing, spread])
   // Факт и модель — независимые поверхности; включение модели не скрывает факт.
   const modelIso = useMemo((): IsoResult | null => {
     if (structural || options.paint !== 'gis' || !gis?.iso.on || !gis.allWells.on || gis.allWells.multi || !physical) return null
@@ -663,17 +672,59 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
       const res = gwcUnified(all.filter(p => !gis.gwc.excl.has(p.w)), r, spacing, gis.gwc.par)
       return { ...res, note: res.note || `${res.surface}. Линий: ${res.closed} замкнутых${res.open ? `, ${res.open} незамкнутых (упираются в край кровли)` : ''}.`, shares: res.shares, excluded: all.filter(p => gis.gwc.excl.has(p.w)).map(p => p.w) }
     }
-    const pts = gis.allWells.on && !isContact ? awOk : gisPts.pts
+    const pts = gis.allWells.on && !isContact ? awOk : gisPts.pts.filter(p => !gis.gwc.excl.has(p.w))
     const res = gwcContour(pts, r, spacing, Number(gis.iso.reach) || 1.5, gis.gwc.mode)
     return { ...res, note: res.note || res.surface + '.', shares: [] as GwcUnified['shares'], excluded: [] as string[] }
   }, [structural, physical, isContact, isPressure, level, options.paint, gis?.gwc.on, gis?.gwc.mode, gis?.gwc.par, gis?.gwc.excl, gis?.allWells.on, gis?.allWells.multi, awOk, gis?.roof.on, gis?.roof.grid, gis?.source, gis?.metric, gis?.against, gis?.paint, gis?.iso.reach, gisPts, spacing, spread])
   const modelRoof = useMemo(() => {
     if (!structural || !physical || !isContact || options.paint !== 'gis' || !gis?.roof.grid ||
         !gis.allWells.on || gis.allWells.multi) return null
-    if (!awOk.length) return { d: '', note: gis.allWells.data?.note || 'Нет подтверждённых контактов. Проверьте критерий, срез и границы сетки.', surface: '' }
+    if (!awOk.length) return { d: '', note: gis.allWells.data?.note || 'Нет подтверждённых контактов. Проверьте критерий, срез и границы сетки.', surface: '', at: null }
     if (gis.gwc.mode !== 'unified') return gwcContour(awOk, gis.roof.grid, spacing, Number(gis.iso.reach) || 1.5, gis.gwc.mode)
     return gwcUnified(awOk, gis.roof.grid, spacing, gis.gwc.par)
   }, [structural, physical, isContact, options.paint, gis?.roof.grid, gis?.allWells.on, gis?.allWells.multi, gis?.gwc.mode, gis?.gwc.par, gis?.iso.reach, awOk, spacing])
+  const comparisonLayers = useMemo(() => {
+    if (!physical || options.paint !== 'gis' || !gis?.allWells.on || !isContact || !gis.comparison.season) return []
+    const xy = gis.catalog?.xy ?? {}
+    const fact = Object.entries(gis.comparison.fact?.values ?? {}).flatMap(([w, v]) => {
+      const pos = xy[w]
+      return pos && !gis.gwc.excl.has(w) ? [{ w, x: pos[0], y: -pos[1], v }] : []
+    })
+    const model = modelContactPoints(gis.comparison.model, gis.allWells.mode, gis.allWells.depth)
+      .filter(p => !p.edge && !gis.allWells.excl.has(p.w))
+    return [
+      { points: fact, label: 'Факт 2 · ' + gis.comparison.season, color: CONTACT_COLORS.earlierFact, dash: '2 4' },
+      { points: model, label: 'Модель 2 · ' + (gis.comparison.model?.date ?? ''), color: CONTACT_COLORS.earlierModel, dash: '10 4 2 4' },
+    ].map(({ points, ...style }) => {
+      const r = gis.roof.grid
+      if (structural && r) {
+        const res = gis.gwc.mode === 'unified' ? gwcUnified(points, r, spacing, gis.gwc.par)
+          : gwcContour(points, r, spacing, Number(gis.iso.reach) || 1.5, gis.gwc.mode)
+        return { ...style, paths: res.d ? [res.d] : [], note: res.note, at: res.at }
+      }
+      if (structural || !gis.iso.on) return { ...style, paths: [], note: '', at: null }
+      const result = isolines(points, spacing, Number(gis.iso.step) || iso?.step || 5, Number(gis.iso.reach) || 1.5, 110, level)
+      return { ...style, paths: result.lines.map(l => l.d), note: result.note, at: result.lines[0]?.at ?? null }
+    })
+  }, [physical, options.paint, isContact, structural, level, spacing, iso?.step, gis?.allWells.on, gis?.allWells.mode,
+    gis?.allWells.depth, gis?.allWells.excl, gis?.catalog, gis?.comparison.season, gis?.comparison.fact,
+    gis?.comparison.model, gis?.roof.grid, gis?.gwc.mode, gis?.gwc.par, gis?.gwc.excl, gis?.iso.on, gis?.iso.step, gis?.iso.reach])
+  const residualPoints = useMemo(() => {
+    if (!physical || options.paint !== 'gis' || !showResidual || !gis?.catalog) return []
+    return comparisons.flatMap(row => {
+      const pos = gis.catalog?.xy[row.well]
+      return pos && row.delta !== undefined ? [{ ...row, x: pos[0], y: -pos[1], delta: row.delta }] : []
+    })
+  }, [physical, options.paint, showResidual, gis?.catalog, comparisons])
+
+  const residualSurface = useMemo(() => {
+    if (!residualPoints.length) return null
+    const values = residualPoints.map(p => p.delta)
+    const step = niceLevelStep(Math.max(...values) - Math.min(...values) || 1)
+    return isolines(residualPoints.map(p => ({ x: p.x, y: p.y, v: p.delta })),
+      spacing, step, Number(gis?.iso.reach) || 1.5)
+  }, [residualPoints, spacing, gis?.iso.reach])
+
   // варианты критерия: единый контур каждого варианта своим цветом (те же цвета, что у изолиний вариантов)
   const gwcMulti = useMemo(() => {
     if (!structural || !physical || isPressure || level !== undefined || options.paint !== 'gis' || !gis?.gwc.on || !gis.roof.on || !gis.roof.grid || spread || gis.gwc.mode !== 'unified' || !gis.allWells.on || !gis.allWells.multi || !gis.allWells.variants || gis.allWells.variantsBusy) return []
@@ -1000,12 +1051,39 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
             </g>}
             {gwc?.d && <g aria-label="Контур ГВК по кровле">
               {gis?.gwc.mode === 'unified' && <path d={gwc.d} fill="none" stroke={pal.bg} strokeWidth={6} strokeLinejoin="round" opacity={0.85} vectorEffect="non-scaling-stroke" />}
-              <path d={gwc.d} fill="none" stroke={gis?.source === 'fact' && isContact ? '#0c93bf' : '#d9480f'} strokeWidth={3} strokeDasharray={gis?.source === 'fact' && isContact ? undefined : '7 4'} strokeLinejoin="round" vectorEffect="non-scaling-stroke" strokeLinecap="round" />
+              <path d={gwc.d} fill="none" stroke={gis?.source === 'fact' && isContact ? CONTACT_COLORS.fact : CONTACT_COLORS.model} strokeWidth={3} strokeDasharray={gis?.source === 'fact' && isContact ? undefined : '7 4'} strokeLinejoin="round" vectorEffect="non-scaling-stroke" strokeLinecap="round" />
               {gwc.shares.length > 0 && gwc.shares.map(s => { const q = placed.find(z => String(z.well) === s.w); return q && s.share >= 0.03 ? <circle key={s.w} cx={q.x} cy={q.y} r={halo * (0.5 + 2.5 * Math.sqrt(s.share))} fill="none" stroke={pal.accent} strokeWidth={1.4} opacity={0.9} vectorEffect="non-scaling-stroke"><title>{`Скв. ${s.w}: вклад в контур ${(s.share * 100).toFixed(0)}%`}</title></circle> : null })}
-              {gwc.at && <text x={gwc.at[0]} y={gwc.at[1]} fontSize={12 / K} fontWeight={700} textAnchor="middle" fill={gis?.source === 'fact' && isContact ? '#0c93bf' : '#d9480f'} stroke={pal.bg} strokeWidth={3.5 / K} paintOrder="stroke">ГВК</text>}
+              {gwc.at && <text x={gwc.at[0]} y={gwc.at[1]} fontSize={12 / K} fontWeight={700} textAnchor="middle" fill={gis?.source === 'fact' && isContact ? CONTACT_COLORS.fact : CONTACT_COLORS.model} stroke={pal.bg} strokeWidth={3.5 / K} paintOrder="stroke">{gis?.allWells.on ? 'Факт 1 · ' + gis.season : 'ГВК'}</text>}
             </g>}
             {modelRoof?.d && <g aria-label="Модельный контур по кровле">
-              <path d={modelRoof.d} fill="none" stroke="#e86a17" strokeWidth={3} strokeDasharray="9 5" vectorEffect="non-scaling-stroke" />
+              <path d={modelRoof.d} fill="none" stroke={CONTACT_COLORS.model} strokeWidth={3} strokeDasharray="9 5" vectorEffect="non-scaling-stroke" />
+              {modelRoof.at && <text x={modelRoof.at[0]} y={modelRoof.at[1]} fontSize={11 / K}
+                textAnchor="middle" fill={CONTACT_COLORS.model} stroke={pal.bg} strokeWidth={3 / K}
+                paintOrder="stroke">{'Модель 1 · ' + gis?.allWells.date}</text>}
+            </g>}
+            {comparisonLayers.map(layer => layer.paths.length > 0 && <g key={layer.label} aria-label={layer.label} pointerEvents="none">
+              <title>{layer.label}</title>
+              {layer.paths.map((path, i) => <path key={i} d={path} fill="none" stroke={layer.color}
+                strokeWidth={2.6} strokeDasharray={layer.dash} vectorEffect="non-scaling-stroke" />)}
+              {layer.at && <text x={layer.at[0]} y={layer.at[1]} fill={layer.color} fontSize={11 / K}
+                textAnchor="middle" stroke={pal.bg} strokeWidth={3 / K} paintOrder="stroke">{layer.label}</text>}
+            </g>)}
+            {residualSurface?.lines.length ? <g aria-label="Изолинии отклонений ГВК · модель минус факт" pointerEvents="none">
+              {residualSurface.lines.map(line => {
+                const color = line.level > 0 ? '#e24c42' : line.level < 0 ? '#368bdc' : pal.muted
+                return <g key={line.level}>
+                  <path d={line.d} fill="none" stroke={color} opacity={0.75} strokeWidth={1.4} vectorEffect="non-scaling-stroke" />
+                  <text x={line.at[0]} y={line.at[1]} fill={color} fontSize={10 / K} textAnchor="middle"
+                    stroke={pal.bg} strokeWidth={3 / K} paintOrder="stroke">{'Δ ' + fmt1(line.level) + ' м'}</text>
+                </g>
+              })}
+            </g> : null}
+            {residualPoints.length > 0 && <g aria-label="Отклонения ГВК модели от факта по скважинам">
+              {residualPoints.map(p => <circle key={p.well} cx={p.x} cy={p.y} r={(6 + Math.min(Math.sqrt(Math.abs(p.delta)), 13)) / K}
+                fill="none" stroke={p.delta > 0 ? '#e24c42' : p.delta < 0 ? '#368bdc' : pal.muted}
+                strokeWidth={2.6} vectorEffect="non-scaling-stroke" pointerEvents="stroke">
+                <title>{`Скв. ${p.well} · Модель − факт ${fmt1(p.delta)} м · Отбивка ${p.survey}, срез ${p.slice}`}</title>
+              </circle>)}
             </g>}
             {physical && (iso || gwc) && (isPressure || isContact) && <g aria-label="Опорные замеры">
               {gisPts.pts.map(p => <circle key={p.w} cx={p.x} cy={p.y} r={3 / K} fill={pal.ink} stroke={pal.bg} strokeWidth={1 / K}>
@@ -1173,7 +1251,7 @@ const MapView = forwardRef<MapHandle, Props>(function MapView({ g, calc, kind, s
               <p className="muted small">По исследованию считается ΔP² = a·Q + b·Q² (a, b ≥ 0), все скважины приводятся к одной точке. Скважины вне диапазона замеров или со слабой подгонкой помечены в подсказке, на карте они остаются: решение за инженером.</p>
               {(gdi.error || gdi.data?.note || gdi.cat?.note) && <p className="muted small" role={gdi.error ? 'alert' : undefined}>{gdi.error || gdi.data?.note || gdi.cat?.note}</p>}
             </>}
-            {options.paint === 'gis' && gis && <GisControls {...gis} isoNote={[(isContact || isPressure) && physical && gis.paint ? `Все скважины объекта с XY: ${gisPts.pts.length} из ${gisPts.nVals}.` : '', iso?.note, modelIso?.note && 'Модель: ' + modelIso.note].filter(Boolean).join(' ')} gwcNote={[gwc?.note, modelRoof && 'Модель: ' + (modelRoof.note || modelRoof.surface)].filter(Boolean).join(' ')} gwcShares={gwc?.shares ?? []} awNote={awNote} roof={{ ...gis.roof, note: [gis.roof.note, roofWarn].filter(Boolean).join(' ') }} />}
+            {options.paint === 'gis' && gis && <GisControls {...gis} showResidual={showResidual} setShowResidual={setShowResidual} isoNote={[(isContact || isPressure) && physical && gis.paint ? `Все скважины объекта с XY: ${gisPts.pts.length} из ${gisPts.nVals}.` : '', iso?.note, modelIso?.note && 'Модель: ' + modelIso.note, ...comparisonLayers.filter(l => l.note).map(l => l.label + ' · ' + l.note), residualSurface?.note && 'Невязка: ' + residualSurface.note].filter(Boolean).join(' ')} gwcNote={[gwc?.note, modelRoof && 'Модель: ' + (modelRoof.note || modelRoof.surface), ...comparisonLayers.filter(l => l.note).map(l => l.label + ' · ' + l.note), residualSurface?.note && 'Невязка: ' + residualSurface.note].filter(Boolean).join(' ')} gwcShares={gwc?.shares ?? []} awNote={awNote} roof={{ ...gis.roof, note: [gis.roof.note, roofWarn].filter(Boolean).join(' ') }} />}
             {options.paint === 'gis' && gis?.roof.on && <details className="pal-det"><summary>Палитра подложки кровли{roofOv ? ' · изменена' : ''}</summary>
               <PaletteEditor noRange def={roofOv ?? defOf(ROOF_STOPS)} base={defOf(ROOF_STOPS)} auto={[0, 1]}
                 onChange={d => setOverride('roof', d)} onReset={() => setOverride('roof', null)} /></details>}
