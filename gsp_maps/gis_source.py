@@ -54,9 +54,11 @@ def _packs(atlas: AtlasData) -> Optional[pd.DataFrame]:
             iv["_x"] = iv["_x"].where(pd.to_numeric(iv["h_eff_m"], errors="coerce") != 0)
         s = iv.dropna(subset=["_x"]).groupby(["_w", "_d", "pack"])["_x"].sum()
         df["hikg"] = [s.get((w, d, p), np.nan) for w, d, p in zip(df["_w"], df["_d"], df["pack"])]
+    df["pack"] = df["pack"].astype("string").str.strip()
     for c in METRICS:
         df[c] = pd.to_numeric(df[c], errors="coerce") if c in df else np.nan
     # В части отчётов есть только глубина от устья. Не приравниваем её к а.о.
+    df["_derived_gwc"] = df.gvk_abs_m.isna()
     if "gvk_depth_m" in df and df.gvk_abs_m.isna().any():
         depth = pd.to_numeric(df.gvk_depth_m, errors="coerce")
         alt = pd.to_numeric(df.get("altitude_m", pd.Series(np.nan, index=df.index)), errors="coerce")
@@ -98,7 +100,7 @@ def _pick(part: pd.DataFrame, pins: Dict[int, str]) -> pd.DataFrame:
     return pd.concat(rows) if rows else last
 
 
-def values(atlas: AtlasData, pack: str, metric: str, season: str, against: str = "", pins: Optional[Dict[int, str]] = None) -> dict:
+def values(atlas: AtlasData, pack: str, metric: str, season: str, against: str = "", pins: Optional[Dict[int, str]] = None, as_of: str = "") -> dict:
     """Показатель пачки по скважинам в сезоне; с `against` — изменение (сезон минус сезон `against`).
 
     Ответ: values {скважина: число}, dates {скважина: дата выбранного замера}, options {скважина: все даты замеров сезона}.
@@ -109,18 +111,35 @@ def values(atlas: AtlasData, pack: str, metric: str, season: str, against: str =
     if df is None:
         return {"values": {}, "dates": {}, "options": {}, "title": METRICS[metric], "warnings": ["В проекте Атласа нет базы ГИС."]}
     pins = pins or {}
-    df = df[(df["pack"].astype(str) == pack) & df[metric].notna()]
+    cutoff = pd.Timestamp(as_of) if as_of else None
+    if cutoff is not None and (pd.isna(cutoff) or cutoff.tz is not None):
+        raise ValueError("Укажите дату отбивок в формате ГГГГ-ММ-ДД.")
+    df = df[(df["pack"] == pack.strip()) & df[metric].notna()]
+    warn: List[str] = []
+    derived: List[str] = []
 
     def season_values(key: str) -> Tuple[Dict[int, float], Dict[int, str], Dict[int, List[str]]]:
         part = df[df["_s"] == key]
+        if cutoff is not None and key == season:
+            part = part[part["_d"] <= cutoff.normalize()]
         got = _pick(part, pins) if len(part) else part
+        if metric == "gvk_abs_m" and not got.empty:
+            counts = part.groupby(["_w", "_d"])[metric].nunique()
+            conflict = [counts.get((w, d), 0) > 1 for w, d in zip(got["_w"], got["_d"])]
+            if any(conflict):
+                wells = ', '.join(got.loc[conflict, "_w"].astype(str))
+                warn.append(f"{key}: противоречивые отбивки одной даты, исключены скважины {wells}.")
+                got = got.loc[~np.asarray(conflict)]
+            if key == season:
+                derived.extend(got.loc[got["_derived_gwc"], "_w"].astype(str))
         opts = {int(w): sorted({str(d.date()) for d in g["_d"]}) for w, g in part.groupby("_w")}
         return ({int(w): float(v) for w, v in zip(got["_w"], got[metric])},
                 {int(w): str(d.date()) for w, d in zip(got["_w"], got["_d"])}, opts)
 
     now, dates, opts = season_values(season)
-    warn: List[str] = []
     title = "%s · %s · %s" % (METRICS[metric], pack, season)
+    if as_of:
+        title += " · по " + as_of
     if against:
         before, bdates, _ = season_values(against)
         out = {w: round(v - before[w], 4) for w, v in now.items() if w in before}
@@ -132,7 +151,7 @@ def values(atlas: AtlasData, pack: str, metric: str, season: str, against: str =
     elif not now:
         warn.append("В сезоне «%s» нет замеров пачки «%s» с показателем «%s»." % (season, pack, METRICS[metric]))
     return {"values": {str(w): v for w, v in now.items()}, "dates": {str(w): d for w, d in dates.items()},
-            "options": {str(w): o for w, o in opts.items() if len(o) > 1}, "title": title, "warnings": warn}
+            "options": {str(w): o for w, o in opts.items() if len(o) > 1}, "title": title, "warnings": warn, "derived": derived}
 
 
 SOURCES = {"fact": "Факт ГИС", "model": "Модель (ГДМ)", "delta": "Модель − факт"}

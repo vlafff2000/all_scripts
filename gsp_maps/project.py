@@ -456,9 +456,9 @@ class Project:
     def isobars(self, horizon: str, day: str, window: int):
         return gis_source.isobars(self._pressure_rows(), horizon, day, window)
 
-    def gis_payload(self, pack: str, metric: str, season: str, against: str, pins: Dict[int, str]) -> dict:
+    def gis_payload(self, pack: str, metric: str, season: str, against: str, pins: Dict[int, str], as_of: str = "") -> dict:
         assert self.atlas is not None
-        return gis_source.values(self.atlas, pack, metric, season, against, pins)
+        return gis_source.values(self.atlas, pack, metric, season, against, pins, as_of)
 
     def work_payload(self, gsp: str) -> dict:
         """Работа скважин по сезонам и месяцам: матрицы «скважина × сезон» и «скважина × месяц», очерёдность ввода."""

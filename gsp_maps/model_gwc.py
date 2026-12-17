@@ -13,7 +13,7 @@ from __future__ import annotations
 import datetime as dt
 import os
 import threading
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from typing import Dict, List, Optional, Tuple
 
 from pxg_core import runlog
@@ -63,7 +63,7 @@ def _dates(unrst: str) -> List[Tuple[int, dt.datetime]]:
 
 
 def all_wells(anchor: str, date: Optional[str] = None, criterion: Optional[Criterion] = None,
-              wells_xy: Optional[Dict[int, Tuple[float, float]]] = None, frame: str = "auto") -> dict:
+              wells_xy: Optional[Dict[int, Tuple[float, float]]] = None, frame: str = "auto", historical_only: bool = False) -> dict:
     """ГВК всех скважин модели на шаге рестарта, ближайшем к `date` (ГГГГ-ММ-ДД; пусто — последний непредстоящий шаг).
 
     criterion — критерий «газ» (tnav_results.gwc_criterion); без него — пресет ГВК по скважинам (Sg > SGCR).
@@ -85,9 +85,15 @@ def all_wells(anchor: str, date: Optional[str] = None, criterion: Optional[Crite
         raise ValueError("В выбранном UNRST нет датированных шагов с кубом SGAS")
     # Для суточного выбора берём последнюю запись дня. По умолчанию не уходим в прогноз.
     days = {stamp.date(): i for i, stamp in dated}
-    target = dt.datetime.fromisoformat(date).date() if date else dt.date.today()
-    day = min(days, key=lambda d: abs((d - target).days)) if date else max(
-        (d for d in days if d <= target), default=min(days))
+    today = dt.date.today()
+    target = dt.date.fromisoformat(date) if date else today
+    base = {"dates": [d.isoformat() for d in days], "model": os.path.basename(anchor), "frame": frame_used,
+            "presets": [{"id": p["id"], "title": p["title"]} for p in PRESETS]}
+    allowed = [d for d in days if d <= today] if historical_only or not date else list(days)
+    if not allowed:
+        return {**base, "date": "", "points": [], "no_gas": [], "sgr_source": "", "criterion": "",
+                "note": "Сохранены только прогнозные шаги SGAS. Укажите дату среза вручную."}
+    day = min(allowed, key=lambda d: (abs((d - target).days), d))
     st = next(s for i, s in enumerate(iter_restart_steps(unrst)) if i == days[day])
     init = _sibling(anchor, ".INIT")
     crit = criterion or preset(DEFAULT_WELL_PRESET)
@@ -117,20 +123,21 @@ def all_wells(anchor: str, date: Optional[str] = None, criterion: Optional[Crite
                        "td": round(r.cell_top_down, 2), "tdi": round(r.interp_top_down, 2),
                        "lo": round(r.cell_lowest, 2), "loi": round(r.interp_lowest, 2),
                        "torn": bool(r.torn), "edge": bool(r.at_grid_edge), "edge_td": edge_td, "edge_lo": edge_lo, "cols": r.columns})
+    counts = Counter(well_number(w) for w in conn)
+    ambiguous = sorted(n for n, count in counts.items() if n is not None and count > 1)
     used = {p["w"] for p in points}
     note = ""
     if not any(conn.values()):
         note = "В срезе нет соединений скважин. Проверьте IWEL, ZWEL, ICON или выберите другой срез."
     elif not points:
         note = "В выбранном шаге нет скважин с газом в колоннах вскрытия."
-    return {"dates": [d.isoformat() for d in days], "date": st.date.date().isoformat(), "points": points,
-            "no_gas": sorted(w for w in conn if conn[w] and w not in used), "sgr_source": info.get("sgr_source", ""),
-            "criterion": formula(crit), "model": os.path.basename(anchor), "frame": frame_used,
-            "presets": [{"id": p["id"], "title": p["title"]} for p in PRESETS], "note": note}
+    return {**base, "date": st.date.date().isoformat(), "points": points,
+            "ambiguous": ambiguous, "no_gas": sorted(w for w in conn if conn[w] and w not in used), "sgr_source": info.get("sgr_source", ""),
+            "criterion": formula(crit), "note": note}
 
 
 def all_wells_variants(anchor: str, date: Optional[str], items: List[Variant],
-                       wells_xy: Optional[Dict[int, Tuple[float, float]]] = None, frame: str = "auto") -> dict:
+                       wells_xy: Optional[Dict[int, Tuple[float, float]]] = None, frame: str = "auto", historical_only: bool = False) -> dict:
     """ГВК всех скважин по нескольким критериям (варианты из `gwc_criterion.variants`): каждый — отдельный расчёт на шаге рестарта.
 
     Ответ: variants — по порядку вариантов {label, criterion, points, no_gas, sgr_source}; остальное как у `all_wells`.
@@ -139,7 +146,7 @@ def all_wells_variants(anchor: str, date: Optional[str], items: List[Variant],
     base = {}
 
     def one(crit: Criterion) -> dict:
-        r = all_wells(anchor, date, crit, wells_xy, frame)
+        r = all_wells(anchor, date, crit, wells_xy, frame, historical_only)
         base.update({k: r[k] for k in ("dates", "date", "model", "presets", "frame")})
         return {"criterion": r["criterion"], "points": r["points"], "no_gas": r["no_gas"], "sgr_source": r["sgr_source"]}
 

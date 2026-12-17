@@ -161,7 +161,7 @@ async def gis_values(request: Request):
             pins[int(well)] = day.strip()
     try:
         return JSONResponse(await run_in_threadpool(PROJECT.gis_payload, q.get("pack") or "", q.get("metric") or "gvk_abs_m",
-                                                    q.get("season") or "", q.get("against") or "", pins))
+                                                    q.get("season") or "", q.get("against") or "", pins, q.get("as_of") or ""))
     except ValueError as e:
         runlog.log.warning("ГИС и ГВК: значения не получены (пачка=%s, показатель=%s, сезон=%s): %s", q.get("pack"), q.get("metric"), q.get("season"), e)
         return _err(str(e), 404)
@@ -215,7 +215,7 @@ async def gis_model_wells(request: Request):
         else:
             crit = gc.preset(q.get("preset") or gc.DEFAULT_WELL_PRESET)
         with runlog.timed("Карты: ГВК модели по всем скважинам", модель=os.path.basename(path)) as t:
-            r = await run_in_threadpool(model_gwc.all_wells, path, q.get("date") or "", crit, PROJECT.xy()[0], q.get("frame") or "auto")
+            r = await run_in_threadpool(model_gwc.all_wells, path, q.get("date") or "", crit, PROJECT.xy()[0], q.get("frame") or "auto", q.get("history") == "1")
             t["скважин_с_газом"] = len(r["points"])
         return JSONResponse(r)
     except (ValueError, OSError, KeyError, IndexError) as e:
@@ -241,7 +241,7 @@ async def gis_model_wells_variants(request: Request):
         return _err("Варианты критерия не разобраны: %s" % e)
     try:
         with runlog.timed("Карты: ГВК модели по критериям", модель=os.path.basename(path), вариантов=len(items)) as t:
-            r = await run_in_threadpool(model_gwc.all_wells_variants, path, q.get("date") or "", items, PROJECT.xy()[0], q.get("frame") or "auto")
+            r = await run_in_threadpool(model_gwc.all_wells_variants, path, q.get("date") or "", items, PROJECT.xy()[0], q.get("frame") or "auto", q.get("history") == "1")
             t["вариантов_посчитано"] = len(r["variants"])
         return JSONResponse(r)
     except (ValueError, OSError, KeyError, IndexError) as e:

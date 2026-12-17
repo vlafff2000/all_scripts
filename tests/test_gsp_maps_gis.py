@@ -154,3 +154,21 @@ def test_pressure_slice_per_horizon_exclusions_and_nearest(tmp_path):
     assert not gis_source.isobars(rows, "B", "2026-02-02", 3)["values"]
     with pytest.raises(ValueError):
         gis_source.isobars(rows, "B", "2026-01-02", -1)
+
+
+def test_contact_as_of_filters_future_measurements_and_pins(atlas):
+    result = gis_source.values(atlas, "нижняя", "gvk_abs_m", "осень 2022",
+                               pins={11: "2022-11-15"}, as_of="2022-10-10")
+    assert result["values"] == {"11": -1500.0}
+    assert result["dates"] == {"11": "2022-10-01"}
+
+
+def test_conflicting_contact_on_same_day_is_explained(tmp_path):
+    pk = packs()
+    conflict = pk.iloc[:1].copy()
+    conflict["gvk_abs_m"] = -1600.0
+    root = write_project(tmp_path / "s", {"gis_packs": pd.concat([pk, conflict], ignore_index=True)})
+    db = atlas_source.AtlasData(root, "a" * 32)
+    result = gis_source.values(db, "нижняя", "gvk_abs_m", "осень 2022", as_of="2022-10-01")
+    assert "11" not in result["values"]
+    assert any("противоречивые" in text for text in result["warnings"])
