@@ -34,13 +34,13 @@ def _rsm_file(deck, anchor, run):
     return None
 
 
-def _binary_series(spec_path, summary_path, origin, wells, *, connections):
+def _binary_series(spec_path, summary_path, origin, wells, *, connections, rejected=None):
     """Потоково читаем PARAMS, сохраняя только векторы нужных скважин в единицах модели METRIC."""
     from tnav_results.ecl import iter_blocks, read_all
 
     spec = {block.keyword: values for block, values in read_all(
         spec_path, ('KEYWORDS', 'WGNAMES', 'NAMES', 'NUMS', 'UNITS', 'STARTDAT', 'DIMENS'))}
-    keys = spec['KEYWORDS']
+    keys = [key.strip().upper() for key in spec['KEYWORDS']]
     ix_time = keys.index('TIME')
     units = spec.get('UNITS', ())
     time_unit = units[ix_time].strip().upper()
@@ -50,24 +50,29 @@ def _binary_series(spec_path, summary_path, origin, wells, *, connections):
     start = list(spec['STARTDAT'])
     offset = (datetime(start[2], start[1], start[0], *(start[3:5])) - origin).total_seconds() / 86400
     dims = spec.get('DIMENS', ())[1:4]
+    cell_count = int(np.prod(dims)) if len(dims) == 3 and min(dims) > 0 else 0
     numbers = spec.get('NUMS', ())
     names = spec.get('WGNAMES') or spec.get('NAMES') or ()
     columns = {}
     for i, (vector, name, unit) in enumerate(zip(keys, names, units)):
+        name = name.strip()
         if not name or name.startswith(':+:') or (wells is not None and name not in wells):
             continue
-        unit = unit.strip().upper()
-        if vector in ('WBHP', 'WBP', 'CPR', 'CDRD') and unit not in ('BAR', 'BARS', 'BARA', 'BARSA', 'BAR(SA)'):
+        if vector not in WELL and (not connections or vector not in (*CONNECTION, *OPTIONAL)):
             continue
-        if vector in ('WGPR', 'CGPR', 'CWPR', 'COPR') and unit not in ('SM3/DAY', 'SM3/D', 'M3/DAY', 'M3/D'):
+        unit = unit.strip().upper()
+        if ((vector in ('WBHP', 'WBP', 'CPR', 'CDRD') and unit not in ('BAR', 'BARS', 'BARA', 'BARSA', 'BAR(SA)'))
+                or (vector in ('WGPR', 'CGPR', 'CWPR', 'COPR') and unit not in ('SM3/DAY', 'SM3/D', 'M3/DAY', 'M3/D'))):
+            if rejected is not None:
+                rejected.setdefault((name, vector), set()).add(f'единица {unit or "не задана"}')
             continue
         key = (vector, name)
         if vector not in WELL:
-            if not connections or vector not in (*CONNECTION, *OPTIONAL) or len(dims) != 3 or i >= len(numbers):
+            if i >= len(numbers) or not 1 <= numbers[i] <= cell_count:
+                if rejected is not None:
+                    rejected.setdefault((name, vector), set()).add('не определены координаты соединения из SMSPEC')
                 continue
-            nx, ny, nz = dims
-            if not (min(dims) > 0 and 1 <= numbers[i] <= nx * ny * nz):
-                continue
+            nx, ny, _ = dims
             z, xy = divmod(numbers[i] - 1, nx * ny)
             y, x = divmod(xy, nx)
             key += (f'{x+1} {y+1} {z+1}',)
@@ -113,12 +118,17 @@ class RsmProvider:
             raise ValueError(f'Для {deck.name} не найдены сводки RSM или пара SMSPEC/UNSMRY. '
                              f'Проверена папка расчёта {expected} и одноимённые сводки рядом с моделью.')
         self._loaded = {}
+        self.rejected = {}
+        self.source_files = {
+            'SMSPEC/UNSMRY': [str(path) for path in self._binary] if self._binary else [],
+            'RSM': [str(self._rsm)] if self._rsm else [],
+        }
 
     def _series(self, source):
         if source not in self._loaded:
             try:
                 if source == 'SMSPEC/UNSMRY':
-                    data = _binary_series(*self._binary, self.origin, self.wells, connections=not self.history)
+                    data = _binary_series(*self._binary, self.origin, self.wells, connections=not self.history, rejected=self.rejected)
                 else:
                     data = parse_rsm(str(self._rsm), WELL if self.history else VECTORS, self.wells)
                 self._loaded[source] = (data, '')
@@ -126,26 +136,43 @@ class RsmProvider:
                 self._loaded[source] = ({}, f'ошибка чтения сводки ({exc})')
         return self._loaded[source]
 
-    def _snapshot(self, series, gdi):
+    def _snapshot(self, series, gdi, source):
         well = gdi.wname
         required = WELL if self.history else (*WELL, *CONNECTION)
         present = {key[0] for key in series if key[1] == well}
         missing = [name for name in required if name not in present]
         if missing:
-            message = 'нет ' + ', '.join(missing)
+            unavailable = []
+            for name in missing:
+                reasons = self.rejected.get((well, name), ()) if source == 'SMSPEC/UNSMRY' else ()
+                unavailable.append(f'{name} ({", ".join(sorted(reasons))})' if reasons else name)
+            message = 'нет пригодных векторов ' + ', '.join(unavailable)
             if not self.history and set(WELL) <= present:
                 message += ' по соединениям. Можно выбрать «Депрессия при дебите модели»'
             raise ModelDataError(message)
+
+        if not self.history:
+            # Наличие вектора в любой ячейке скважины ещё не даёт полного набора
+            # для каждой ячейки, которую использует восстановление притока.
+            cells = {key[2] for key in series if key[:2] == ('CEKH', well) and len(key) == 3}
+            missing_cells = [(cell, vector) for cell in sorted(cells) for vector in CONNECTION
+                             if (vector, well, cell) not in series]
+            if missing_cells:
+                details = ', '.join(f'{vector} (IJK {cell})' for cell, vector in missing_cells[:8])
+                extra = f' и ещё {len(missing_cells) - 8}' if len(missing_cells) > 8 else ''
+                raise ModelDataError('неполный набор по соединениям: ' + details + extra)
 
         desired = (gdi.date - self.origin).total_seconds() / 86400
         times = series[('WBP', well)][0]
         candidates = sorted((float(t) for t in times if np.isfinite(t) and abs(t - desired) <= self.max_shift_days),
                             key=lambda t: (abs(t - desired), t < desired))
+        reason = ''
         for t in candidates:
             try:
                 if self.history:
                     wbhp, wbp, wgpr = (value_at(series[(key, well)], t) for key in WELL)
                     if not all(np.isfinite((wbhp, wbp, wgpr))) or wgpr <= 0 or not 0 < wbhp < wbp:
+                        reason = 'требуются конечные значения, WGPR > 0 и WBP > WBHP > 0'
                         continue
                     snapshot = SimpleNamespace(wbp=wbp, wbhp=wbhp, wgpr=wgpr)
                 else:
@@ -153,15 +180,17 @@ class RsmProvider:
                     fields = (snapshot.cbp, snapshot.cdrd, snapshot.cgpr, snapshot.cdfac, snapshot.cekh,
                               snapshot.ctfac, snapshot.wbp, snapshot.wgpr, snapshot.wbhp)
                     if not all(np.isfinite(x).all() for x in fields):
+                        reason = 'в рабочем шаге есть пропуски или неконечные значения'
                         continue
                 snapshot.shift_days = t - desired
                 snapshot.substituted = abs(t - desired) > 1e-6
                 snapshot.t_date = (self.origin + timedelta(days=t)).strftime('%d.%m.%Y')
                 snapshot.t_requested = gdi.date.strftime('%d.%m.%Y')
                 return snapshot
-            except (ValueError, KeyError, IndexError, OverflowError):
-                continue
-        raise ModelDataError(f'нет пригодного шага в пределах {self.max_shift_days:g} суток')
+            except (ValueError, KeyError, IndexError, OverflowError) as exc:
+                reason = reason or str(exc)
+        detail = f' ({reason})' if reason else ''
+        raise ModelDataError(f'нет пригодного шага в пределах {self.max_shift_days:g} суток{detail}')
 
     def __call__(self, gdi):
         errors = []
@@ -171,7 +200,7 @@ class RsmProvider:
             data, error = self._series(source)
             if not error:
                 try:
-                    snapshot = self._snapshot(data, gdi)
+                    snapshot = self._snapshot(data, gdi, source)
                     snapshot.source = source
                     return snapshot
                 except ModelDataError as exc:

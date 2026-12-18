@@ -1491,7 +1491,8 @@ async def adapt_assessment(request: Request):
             model = deck_path(scenario) if scenario else adapt_loop.defaults(p, FOLDER)["model"]
         if not model or not os.path.isfile(model):
             raise ValueError("Укажите .data модели для проверки.")
-        return assess(model, sel, cfg, str(body.get("metric") or "dp2"), float(body.get("threshold", 10)))
+        return assess(model, sel, cfg, str(body.get("metric") or "dp2"), float(body.get("threshold", 10)),
+                      _clean(body.get("assessment_snapshots")))
 
     try:
         return JSONResponse(await run_in_threadpool(work))
