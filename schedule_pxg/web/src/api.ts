@@ -283,10 +283,13 @@ export interface AdaptRequest {
 export const getAdapt = () => call<AdaptState>('/api/adapt')
 export const getAdaptColumns = (path: string, sheet = '') => call<AdaptColumns>('/api/adapt/columns?' + new URLSearchParams({ path, sheet }))
 export interface AdaptAssessmentResult {
-  model: string; rows: { well: string; model_well: string; date: string; step: string; status: string; error: number | null; threshold: number; notes: string[] }[]
+  model: string; sources: Record<string, string[]>; summary_error: string; required: string[]; max_shift_days: number
+  rows: { well: string; model_well: string; date: string; step: string; shift_days: number | null; source: string
+    status: string; metric: string; error: number | null; threshold: number; notes: string[]
+    points: { q: number | null; model: number | null; reference: number | null; error: number | null }[] }[]
 }
-export const adaptAssessment = (body: AdaptRequest, metric: string, threshold: number) =>
-  call<AdaptAssessmentResult>('/api/adapt/assessment', post({ ...body, metric, threshold }))
+export const adaptAssessment = (body: AdaptRequest, metric: string, threshold: number, snapshots: string) =>
+  call<AdaptAssessmentResult>('/api/adapt/assessment', post({ ...body, metric, threshold, assessment_snapshots: snapshots }))
 export const adaptSelect = (b: AdaptRequest) => call<AdaptSelection>('/api/adapt/select', post(b))
 /** Подтверждение по исследованию ГДИ: прогнано ли на модели и настроилась ли скважина. */
 export interface AdaptVerifyRow {

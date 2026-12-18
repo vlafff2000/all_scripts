@@ -508,3 +508,52 @@ def test_assessment_uses_selected_scenario_before_saved_run_model(tmp_path, monk
         'db': str(db), 'scenario': 'Текущий сценарий', 'settings': {'date_fix': False}, 'metric': 'history',
     })
     assert response.status_code == 200 and response.json()['model'] == str(selected)
+
+
+def test_assessment_reuses_dated_snapshot_when_summary_has_only_well_vectors(tmp_path, monkeypatch):
+    from datetime import datetime
+    from types import SimpleNamespace
+    from schedule_pxg.gdi_adapt import assessment
+    from schedule_pxg.gdi_adapt.gdi import GDI
+    from schedule_pxg.gdi_adapt.snapshot import save_snapshots
+
+    deck = _binary_assessment_files(tmp_path, False)
+    snap = SimpleNamespace(wname='W1', wbp=100., wbhp=90., wgpr=50_000., t_date='03.01.2025')
+    for field in ('cbp', 'cdrd', 'cgpr', 'cdfac', 'cekh', 'ctfac', 'cdiam', 'cefr'):
+        setattr(snap, field, np.ones(1))
+    file = tmp_path / 'snapshots.pkl'
+    save_snapshots({'W1@2025-01-02': snap}, str(file))
+    study = GDI('W1', datetime(2025, 1, 2), wbp=np.array([100., 100.]), bhp=np.array([90., 85.]),
+                q=np.array([50_000., 70_000.]), a=38., b=0.)
+    monkeypatch.setattr(assessment.selection, 'chosen_for_kit', lambda *_: [('W1', study)])
+    monkeypatch.setattr(assessment, 'model_pvt', lambda *args, **kwargs: object())
+    monkeypatch.setattr(assessment, 'assess_snapshot', lambda *_: [])
+    monkeypatch.setattr(assessment, 'ModelCells', lambda *_: SimpleNamespace(attach=lambda *_: None, read=lambda *_: ([], 'Нет куба')))
+    monkeypatch.setattr(assessment.physics, 'Inflow', lambda *_: SimpleNamespace(dp_for_rate=lambda _: np.array([10., 18.])))
+    chosen = SimpleNamespace(rows=[SimpleNamespace(well='1', model='W1', include=True)])
+    cfg = SimpleNamespace(all_dates=False, max_step_shift_days=1, inflow='p-p', p_res_gap_warn_bar=1)
+    result = assessment.assess(str(deck), chosen, cfg, 'regimes', 10, str(file))
+    row = result['rows'][0]
+    assert result['sources']['snapshots.pkl'] == [str(file)]
+    assert row['source'] == 'snapshots.pkl' and row['shift_days'] == 1
+    assert row['error'] == 10 and row['points'][1] == {'q': 70_000., 'model': 18., 'reference': 15., 'error': 20.}
+    assert any('CEKH' in note for note in row['notes'])
+
+    cfg.max_step_shift_days = 0
+    stale = assessment.assess(str(deck), chosen, cfg, 'regimes', 10, str(file))['rows'][0]
+    assert stale['source'] == '' and stale['error'] is None
+    assert any('Дата снимка' in note for note in stale['notes'])
+
+
+def test_binary_assessment_reports_vector_with_unrecognised_rate_units(tmp_path):
+    from datetime import datetime
+    from types import SimpleNamespace
+    from schedule_pxg.gdi_adapt.errors import ModelDataError
+    from schedule_pxg.gdi_adapt.rsm_provider import RsmProvider
+
+    deck = _binary_assessment_files(tmp_path, False)
+    spec = tmp_path / 'RESULTS' / 'BASE' / 'result.SMSPEC'
+    spec.write_bytes(spec.read_bytes().replace(b'SM3/DAY ', b'MSCF/D  '))
+    provider = RsmProvider(str(deck), 1, {'W1'}, history=True)
+    with pytest.raises(ModelDataError, match=r'WGPR \(единица MSCF/D\)'):
+        provider(SimpleNamespace(wname='W1', date=datetime(2025, 1, 2)))

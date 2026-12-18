@@ -49,12 +49,23 @@ export function AdaptTable({ data, send, detached = false }: Props & { detached?
   if (data.kind === 'assessment') return <>
     <p className="muted small">{data.result.model}. Решение в столбце «Адаптировать» действует на скважину целиком.</p>
     <div className="scroll" style={{ maxHeight: detached ? 'none' : 540 }}><table className="data-grid dense">
-      <thead><tr><th>Адаптировать</th><th>Скважина</th><th>Дата ГДИ</th><th>Шаг сводки</th><th>Ошибка, %</th><th>Порог, %</th><th>Оценка</th><th>Причины и предупреждения</th></tr></thead>
+      <thead><tr><th>Адаптировать</th><th>Скважина</th><th>Дата ГДИ</th><th>Источник и шаг</th><th>Ошибка, %</th><th>Порог, %</th><th>Оценка</th><th>Причины и предупреждения</th></tr></thead>
       <tbody>{data.result.rows.map(row => <tr key={row.model_well + '|' + row.date} className={row.status === 'настроена' ? '' : 'warnrow'}>
         <td><input type="checkbox" aria-label={'Адаптировать скважину ' + row.well} checked={data.excluded[row.well] !== false}
           onChange={e => send({ kind: 'toggle', well: row.well, on: e.target.checked })} /></td>
-        <td>{row.well}</td><td>{row.date}</td><td>{row.step || '—'}</td><td>{row.error?.toFixed(1) ?? '—'}</td>
-        <td>{row.threshold}</td><td>{row.status}</td><td>{row.notes.join(' ')}</td>
+        <td>{row.well}</td><td>{row.date}</td><td>{row.source && <div>{row.source}</div>}{row.step || '—'}
+          {row.shift_days != null && row.shift_days !== 0 && <div className="muted">Сдвиг {fmt(row.shift_days)} сут.</div>}</td><td>{row.error?.toFixed(1) ?? '—'}</td>
+        <td>{row.threshold}</td><td>{row.status}</td><td>{row.notes.join(' ')}
+          {!!row.points?.length && <details>
+            <summary>{row.metric === 'history' ? 'Рабочая точка' : 'Значения по режимам'}</summary>
+            <table className="data-grid dense">
+              <thead><tr><th>Q, м³/сут</th><th>ГДИ, {row.metric === 'dp2' ? 'бар²' : 'бар'}</th>
+                <th>Модель, {row.metric === 'dp2' ? 'бар²' : 'бар'}</th><th>Ошибка, %</th></tr></thead>
+              <tbody>{row.points.map((point, i) => <tr key={i}><td>{fmt(point.q, 0)}</td>
+                <td>{fmt(point.reference)}</td><td>{fmt(point.model)}</td><td>{fmt(point.error, 1)}</td></tr>)}</tbody>
+            </table>
+          </details>}
+        </td>
       </tr>)}</tbody>
     </table></div>
   </>
