@@ -53,7 +53,7 @@ export function AdaptTable({ data, send, detached = false }: Props & { detached?
       <tbody>{data.result.rows.map(row => <tr key={row.model_well + '|' + row.date} className={row.status === 'настроена' ? '' : 'warnrow'}>
         <td><input type="checkbox" aria-label={'Адаптировать скважину ' + row.well} checked={data.excluded[row.well] !== false}
           onChange={e => send({ kind: 'toggle', well: row.well, on: e.target.checked })} /></td>
-        <td>{row.well}</td><td>{row.date}</td><td>{row.source && <div>{row.source}</div>}{row.step || '—'}
+        <td>{row.well}{row.model_well !== row.well && <div className="muted">В модели {row.model_well}</div>}</td><td>{row.date}</td><td>{row.source && <div>{row.source}</div>}{row.step || '—'}
           {row.shift_days != null && row.shift_days !== 0 && <div className="muted">Сдвиг {fmt(row.shift_days)} сут.</div>}</td><td>{row.error?.toFixed(1) ?? '—'}</td>
         <td>{row.threshold}</td><td>{row.status}</td><td>{row.notes.join(' ')}
           {!!row.points?.length && <details>
