@@ -271,7 +271,7 @@ export interface AdaptStudy {
   a: number | null; b: number | null; auto: boolean; manual: boolean | null; use: boolean; selected: boolean
 }
 /** Проверка даты ГДИ по давлению: fixed - дата исправлена, ambiguous - подходящих дат несколько, none - подходящей даты в окне нет. */
-export interface AdaptDateFix { well: string; date: string; status: string; new_date: string; shift_days: number; p_gdi: number; p_model: number | null; reason: string }
+export interface AdaptDateFix { well: string; date: string; status: string; new_date: string; shift_days: number; p_gdi: number | null; p_model: number | null; reason: string }
 export interface AdaptSelection {
   rows: AdaptRow[]; model_only: string[]; notes: string[]; cols: Record<string, string>; studies: AdaptStudy[]; date_fixes?: AdaptDateFix[]
   counts: { wells_db: number; included: number; no_model: number; all_bad: number; old: number; model_only: number; manual: number; studies_total: number; studies_included: number; date_fixed?: number }

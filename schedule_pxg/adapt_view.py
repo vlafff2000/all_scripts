@@ -6,6 +6,7 @@ config (поля gdi_adapt.config.Config), overrides ({скважина БД: Tr
 from __future__ import annotations
 
 import os
+from math import isfinite
 from dataclasses import asdict, fields
 from typing import Dict, List, Optional, Tuple
 
@@ -172,7 +173,8 @@ def selection_view(sel: selection.Selection, all_dates: bool = False) -> dict:
     counts["studies_total"] = len(studies)
     counts["studies_included"] = sum(x["selected"] for x in studies)
     fx = [dict(well=f.wname, date=f.date.strftime("%Y-%m-%d"), status=f.status, new_date=f.new_date.strftime("%Y-%m-%d") if f.new_date else "",
-               shift_days=f.shift_days, p_gdi=round(f.p_gdi, 2), p_model=None if f.p_model != f.p_model else round(f.p_model, 2), reason=f.reason)
+               shift_days=f.shift_days, p_gdi=round(float(f.p_gdi), 2) if isfinite(f.p_gdi) else None,
+               p_model=round(float(f.p_model), 2) if isfinite(f.p_model) else None, reason=f.reason)
           for f in sel.date_fixes if f.status in ("fixed", "ambiguous", "none")]
     counts["date_fixed"] = sum(1 for f in sel.date_fixes if f.status == "fixed")
     return {"rows": rows, "counts": counts, "model_only": sel.model_only, "notes": sel.notes, "studies": studies, "date_fixes": fx}

@@ -190,7 +190,7 @@ export default function Adapt() {
           <table className="data-grid dense"><thead><tr><th>Скважина</th><th>Дата в БД</th><th>Решение</th><th>Новая дата</th><th>Сдвиг, сут</th><th>Pпл ГДИ, бар</th><th>Pпл модели на дату, бар</th><th>Причина</th><th></th></tr></thead>
             <tbody>{sel.date_fixes.map(f => <tr key={f.well + f.date} className={f.status === 'fixed' ? '' : 'warnrow'}>
               <td>{f.well}</td><td>{f.date}</td><td>{f.status === 'fixed' ? 'исправлена' : f.status === 'ambiguous' ? 'неоднозначно' : 'не найдена'}</td>
-              <td>{f.new_date || '—'}</td><td>{f.new_date ? f.shift_days : '—'}</td><td>{f.p_gdi}</td><td>{f.p_model ?? '—'}</td><td className="muted small">{f.reason}</td>
+              <td>{f.new_date || '—'}</td><td>{f.new_date ? f.shift_days : '—'}</td><td>{f.p_gdi ?? '—'}</td><td>{f.p_model ?? '—'}</td><td className="muted small">{f.reason}</td>
               <td>{f.status === 'fixed' && <button disabled={busy} onClick={() => { const keep = [...(set.date_keep || []), `${f.well}@${f.date}`]; setSettings(s => ({ ...s, date_keep: keep })); guard(async () => { const r = await adaptSelect({ ...req(), settings: { ...set, date_keep: keep } }); setSel(r); setCols(r.cols) }) }}>Оставить исходную</button>}</td>
             </tr>)}</tbody></table></div>}
         <div className="row">

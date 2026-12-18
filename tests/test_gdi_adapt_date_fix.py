@@ -47,6 +47,14 @@ class TestSuggest(unittest.TestCase):
         self.assertIsNone(fx.new_date)
         self.assertGreater(len(fx.candidates), 1)
 
+    def test_missing_study_pressure_does_not_trigger_date_search(self):
+        day = D0 + timedelta(days=30)
+        for pressure in (float('nan'), float('inf'), -float('inf')):
+            fix = df.suggest('1', day, pressure, decline())
+            self.assertEqual(fix.status, 'nodata')
+            self.assertIsNone(fix.new_date)
+            self.assertIn('нет пластового давления', fix.reason)
+
     def test_outside_model_series_is_nodata(self):
         fx = df.suggest('1', datetime(2030, 1, 1), 70.0, decline())
         self.assertEqual(fx.status, 'nodata')

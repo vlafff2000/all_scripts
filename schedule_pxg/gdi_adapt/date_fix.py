@@ -70,6 +70,9 @@ def suggest(wname: str, date: dt.datetime, p_gdi: float, model: Optional[Series]
             window_days: int = 120, tol_bar: float = 3.0, near_days: int = 93, near_ratio: float = 2.0) -> DateFix:
     """Проверка даты одного исследования. model/obj — ряды давления [(дата, бар)]; obj необязателен (среднее по объекту)."""
     fx = DateFix(wname=wname, date=date, status='nodata', p_gdi=float(p_gdi))
+    if not np.isfinite(p_gdi):
+        fx.reason = 'нет пластового давления по пригодным режимам ГДИ, дата сохранена'
+        return fx
     days = np.arange(-int(window_days), int(window_days) + 1)
     pm = _daily(model, date, days) if model else np.full(len(days), np.nan)
     po = _daily(obj, date, days) if obj else np.full(len(days), np.nan)
@@ -130,7 +133,9 @@ def apply(studies: Sequence[GDI], models: Dict[str, Series], objects: Optional[S
             fixes.append(DateFix(g.wname, g.date, 'kept', reason='дата оставлена инженером'))
             out.append(g)
             continue
-        p = float(np.nanmean(g.wbp)) if len(g.wbp) else float('nan')
+        pressures = np.asarray(g.wbp)
+        pressures = pressures[np.isfinite(pressures)]
+        p = float(pressures.mean()) if pressures.size else float('nan')
         fx = suggest(g.wname, g.date, p, ser, objects, window_days, tol_bar)
         if fx.status == 'fixed' and (g.wname, fx.new_date.date()) in taken:
             fx.status, fx.new_date = 'ambiguous', None
