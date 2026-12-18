@@ -557,3 +557,35 @@ def test_binary_assessment_reports_vector_with_unrecognised_rate_units(tmp_path)
     provider = RsmProvider(str(deck), 1, {'W1'}, history=True)
     with pytest.raises(ModelDataError, match=r'WGPR \(единица MSCF/D\)'):
         provider(SimpleNamespace(wname='W1', date=datetime(2025, 1, 2)))
+
+
+def test_select_with_date_fix_keeps_valid_wells_when_study_has_no_usable_modes(tmp_path, monkeypatch):
+    from datetime import datetime
+    from starlette.testclient import TestClient
+    from schedule_pxg import adapt_view, api
+    from schedule_pxg.project import Project
+
+    folder = str(tmp_path / "project")
+    project = Project()
+    project.add_well("33")
+    project.add_well("35")
+    project.save(folder)
+    monkeypatch.setattr(api, "FOLDER", folder)
+    monkeypatch.setattr(adapt_view.atlas_data, "object_pressure", lambda *_: [
+        (datetime(2023, 1, 1), 80.0), (datetime(2023, 4, 1), 80.0),
+    ])
+    db = tmp_path / "gdi.xlsx"
+    frame = pd.DataFrame(_study(33, "2023-02-01") + _study(35, "2023-02-01"))
+    frame.loc[frame["№скв"] == 35, "qгаза, тыс.м3/сут"] = 0.0
+    frame.to_excel(db, index=False)
+
+    response = TestClient(api.build_app()).post("/api/adapt/select", json={
+        "db": str(db), "settings": {"date_fix": True},
+    })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["counts"]["included"] == 1
+    assert {row["well"] for row in data["rows"] if row["include"]} == {"33"}
+    bad = next(row for row in data["studies"] if row["well"] == "35")
+    assert bad["status"] == "bad" and not bad["selected"]
+    assert bad["date"] == "2023-02-01" and bad["reasons"]
